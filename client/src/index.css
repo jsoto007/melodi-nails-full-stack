@@ -79,11 +79,56 @@
   }
 }
 
+.fade-in-item {
+  opacity: 0;
+}
+
+.fade-in-item[data-shown='true'] {
+  opacity: 1;
+  animation: fade-in-up 0.6s ease-out backwards;
+}
+
+/* Booking steps slide in from the side the client is moving towards. */
+.step-forward {
+  animation: step-from-right 0.25s ease-out;
+}
+
+.step-back {
+  animation: step-from-left 0.25s ease-out;
+}
+
+/* Not filled forwards: a lasting transform would trap position: fixed children (dialogs). */
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes step-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+
+@keyframes step-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;

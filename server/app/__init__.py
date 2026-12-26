@@ -6,6 +6,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_migrate import Migrate, stamp
 from dotenv import load_dotenv
+from sqlalchemy import func
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -216,6 +217,23 @@ def create_app():
         db.create_all()
         stamp(directory=MIGRATIONS_DIR)
         click.echo("Created all tables.")
+
+    @app.cli.command("set-admin-password")
+    @click.argument("email")
+    @click.password_option()
+    def set_admin_password(email: str, password: str):
+        """Change an admin's password. It is asked for, so it never lands in shell history."""
+        from .models import AdminAccount
+        from .routes.base import PASSWORD_MIN_LENGTH
+
+        if len(password) < PASSWORD_MIN_LENGTH:
+            raise click.ClickException(f"Use at least {PASSWORD_MIN_LENGTH} characters.")
+        admin = AdminAccount.query.filter(func.lower(AdminAccount.email) == email.strip().lower()).first()
+        if not admin:
+            raise click.ClickException("No admin has that email.")
+        admin.set_password(password)
+        db.session.commit()
+        click.echo("Password changed.")
 
     @app.cli.command("optimize-uploads")
     @click.option("--max-edge", default=1600, show_default=True, type=int, help="Maximum image edge (px) when optimizing.")

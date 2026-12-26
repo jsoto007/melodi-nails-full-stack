@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useRef } from 'react';
-import { motion, useAnimationControls, useInView, useReducedMotion } from 'framer-motion';
+import React, { useEffect, useRef, useState } from 'react';
 
 /**
- * FadeIn component adapted from the t3 stack for staggered entrance effects.
- * - Wraps children and fades/slides them in once they enter the viewport.
- * - Respects prefers-reduced-motion and skips animations when users opt out.
+ * Fades and slides its children in, one after another, once they scroll into view.
+ * The animation is plain CSS (.fade-in-item in index.css), which also turns it off
+ * for visitors who prefer reduced motion.
  */
 export default function FadeIn({
   children,
@@ -15,63 +14,30 @@ export default function FadeIn({
   as: Component = 'div',
   ...rest
 }) {
-  const prefersReduced = useReducedMotion();
-  const controls = useAnimationControls();
   const containerRef = useRef(null);
-  const inView = useInView(containerRef, { once: !immediate, margin: '0px' });
-  const items = useMemo(() => React.Children.toArray(children), [children]);
-  const MotionContainer = useMemo(() => motion.create(Component), [Component]);
+  const [isShown, setIsShown] = useState(immediate || typeof IntersectionObserver === 'undefined');
 
   useEffect(() => {
-    if (immediate || prefersReduced) {
-      return;
-    }
-
-    if (inView) {
-      controls.start('visible');
-    } else {
-      controls.start('hidden');
-    }
-  }, [controls, immediate, inView, prefersReduced]);
-
-  if (prefersReduced) {
-    return (
-      <Component ref={containerRef} className={className} {...rest}>
-        {children}
-      </Component>
-    );
-  }
-
-  const container = {
-    hidden: {},
-    visible: {
-      transition: { staggerChildren: delayStep }
-    }
-  };
-
-  const childVariants = {
-    hidden: { opacity: 0, y: prefersReduced ? 0 : 24 },
-    visible: {
-      opacity: 1,
-      y: 0,
-      transition: { duration: 0.6, ease: 'easeOut' }
-    }
-  };
+    if (isShown) return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setIsShown(true);
+    });
+    observer.observe(containerRef.current);
+    return () => observer.disconnect();
+  }, [isShown]);
 
   return (
-    <MotionContainer
-      ref={containerRef}
-      variants={container}
-      initial="hidden"
-      animate={immediate ? 'visible' : controls}
-      className={className}
-      {...rest}
-    >
-      {items.map((child, index) => (
-        <motion.div variants={childVariants} className={childClassName} key={child.key ?? index}>
+    <Component ref={containerRef} className={className} {...rest}>
+      {React.Children.toArray(children).map((child, index) => (
+        <div
+          key={child.key ?? index}
+          className={`fade-in-item ${childClassName}`}
+          data-shown={isShown}
+          style={{ animationDelay: `${index * delayStep}s` }}
+        >
           {child}
-        </motion.div>
+        </div>
       ))}
-    </MotionContainer>
+    </Component>
   );
 }

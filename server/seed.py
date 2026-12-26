@@ -1,6 +1,7 @@
 """Standalone script for populating demo data."""
 
 import os
+import secrets
 from datetime import datetime, timedelta
 
 from app import create_app, db
@@ -28,7 +29,6 @@ from app.models import (
 PRIMARY_ADMIN = {
     "name": "Melodi Nails Admin",
     "email": "nailsmelodi@gmail.com",
-    "password": "Aguacate@@1",
 }
 
 DEMO_USER = {
@@ -84,7 +84,11 @@ def ensure_admin_account(config):
             email=config["email"],
             last_login_at=datetime.utcnow(),
         )
-        admin.set_password(config["password"])
+        # Never a fixed password here: this file is public.
+        password = os.getenv("SEED_ADMIN_PASSWORD") or secrets.token_urlsafe(12)
+        admin.set_password(password)
+        if not os.getenv("SEED_ADMIN_PASSWORD"):
+            print(f"Created admin {config['email']} with password: {password}")
         db.session.add(admin)
         db.session.flush()
         created = True

@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import FadeIn from '../components/FadeIn.jsx';
 import Button from '../components/Button.jsx';
 import Card from '../components/Card.jsx';
@@ -23,13 +22,6 @@ const STEP_TIME = 'time';
 const STEP_ADDONS = 'addons';
 const STEP_DETAILS = 'details';
 const STEP_REVIEW = 'review';
-
-// Steps slide in from the side the client is moving towards.
-const stepVariants = {
-  enter: (direction) => ({ opacity: 0, x: direction > 0 ? 28 : -28 }),
-  center: { opacity: 1, x: 0 },
-  exit: (direction) => ({ opacity: 0, x: direction > 0 ? -28 : 28 }),
-};
 
 function formatCurrency(amountCents, currency = 'USD') {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((amountCents || 0) / 100);
@@ -85,7 +77,6 @@ function LockIcon({ className = 'h-3.5 w-3.5' }) {
  */
 function StepProgress({ steps, stepIndex, onJump }) {
   const { t } = useT();
-  const prefersReduced = useReducedMotion();
   const percent = ((stepIndex + 1) / steps.length) * 100;
   return (
     <nav className="mb-6 sm:mb-8" aria-label={t('booking.steps.progress')}>
@@ -94,12 +85,7 @@ function StepProgress({ steps, stepIndex, onJump }) {
         <span className="text-xs text-[#6f7863]">{t('booking.steps.count', { current: stepIndex + 1, total: steps.length })}</span>
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-[#d9cbbc]/60" role="progressbar" aria-valuemin={1} aria-valuemax={steps.length} aria-valuenow={stepIndex + 1}>
-        <motion.div
-          className="h-full rounded-full bg-[#2a3923]"
-          initial={false}
-          animate={{ width: `${percent}%` }}
-          transition={prefersReduced ? { duration: 0 } : { type: 'spring', stiffness: 170, damping: 26 }}
-        />
+        <div className="h-full rounded-full bg-[#2a3923] transition-[width] duration-500 ease-out" style={{ width: `${percent}%` }} />
       </div>
       <ol className="mt-3 hidden items-center justify-between gap-2 sm:flex">
         {steps.map((key, index) => {
@@ -191,7 +177,6 @@ function PaymentChoice({ checked, onSelect, title, description }) {
 export default function ShareYourIdea() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const prefersReduced = useReducedMotion();
   const { t, language, formatDate, formatTime } = useLanguage();
   const [catalogue, setProducts] = useState([]);
   // Names follow the language. `category` stays as stored: the one-service-per-
@@ -211,7 +196,7 @@ export default function ShareYourIdea() {
   const [step, setStep] = useState(STEP_SERVICE);
   const stepCardRef = useRef(null);
   const isFirstStepRender = useRef(true);
-  const directionRef = useRef(1);
+  const [stepAnimation, setStepAnimation] = useState('');
 
   // The form and the checkout replace each other, and each is a different
   // height: start either one from the top instead of wherever the other ended.
@@ -225,8 +210,9 @@ export default function ShareYourIdea() {
   // Each step is its own screen: bring it into view when it changes.
   useEffect(() => {
     if (isFirstStepRender.current) { isFirstStepRender.current = false; return; }
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     stepCardRef.current?.scrollIntoView({ behavior: prefersReduced ? 'instant' : 'smooth', block: 'start' });
-  }, [step, prefersReduced]);
+  }, [step]);
 
   const stripePromise = useMemo(() => {
     return paymentConfig?.publishable_key ? loadStripe(paymentConfig.publishable_key) : null;
@@ -453,7 +439,7 @@ export default function ShareYourIdea() {
   };
 
   const goTo = (key) => {
-    directionRef.current = steps.indexOf(key) >= stepIndex ? 1 : -1;
+    setStepAnimation(steps.indexOf(key) >= stepIndex ? 'step-forward' : 'step-back');
     setStep(key);
     setPageError('');
   };
@@ -706,196 +692,185 @@ export default function ShareYourIdea() {
                     {t(`booking.notices.${notice}`)}
                   </div>
                 ) : null}
-                <AnimatePresence mode="wait" initial={false} custom={directionRef.current}>
-                  <motion.div
-                    key={step}
-                    custom={directionRef.current}
-                    variants={stepVariants}
-                    initial="enter"
-                    animate="center"
-                    exit="exit"
-                    transition={prefersReduced ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
-                    className="space-y-6"
-                  >
-                    {step === STEP_SERVICE ? (
-                      <>
-                        <SectionHeader title={t('booking.service.title')} subtitle={t('booking.service.subtitle')} />
-                        <ServiceAccordionPicker
-                          products={products}
-                          selectedIds={form.session_option_ids}
-                          onSelect={handleProductSelect}
-                          onRemove={handleProductRemove}
-                          currency={pricing.currency}
-                        />
-                        {formErrors.session_option_ids || formErrors.session_option_id ? (
-                          <p className="text-xs font-medium text-red-600">{formErrors.session_option_ids || formErrors.session_option_id}</p>
-                        ) : null}
-                      </>
-                    ) : null}
+                <div key={step} className={`space-y-6 ${stepAnimation}`}>
+                  {step === STEP_SERVICE ? (
+                    <>
+                      <SectionHeader title={t('booking.service.title')} subtitle={t('booking.service.subtitle')} />
+                      <ServiceAccordionPicker
+                        products={products}
+                        selectedIds={form.session_option_ids}
+                        onSelect={handleProductSelect}
+                        onRemove={handleProductRemove}
+                        currency={pricing.currency}
+                      />
+                      {formErrors.session_option_ids || formErrors.session_option_id ? (
+                        <p className="text-xs font-medium text-red-600">{formErrors.session_option_ids || formErrors.session_option_id}</p>
+                      ) : null}
+                    </>
+                  ) : null}
 
-                    {step === STEP_TIME ? (
-                      <div id="time-selection-section" className="space-y-6">
-                        <SectionHeader title={t('booking.steps.time')} subtitle={`${formatDuration(pricing.durationMinutes)} · ${serviceNames}`} />
-                        <AppointmentTimePicker
-                          date={form.selected_date}
-                          onDateChange={(value) => handleChange({ target: { name: 'selected_date', value } })}
-                          slots={availability}
-                          selectedStart={form.scheduled_start}
-                          onSelectSlot={(start) => {
-                            setForm((c) => ({ ...c, scheduled_start: start }));
-                            setFormErrors((c) => ({ ...c, scheduled_start: '' }));
-                            setPageError('');
-                            setNotice('');
-                          }}
-                          loading={loadingSlots}
-                          hasServices={hasSelectedProducts}
-                          isClosed={Boolean(availabilityMeta?.is_closed)}
-                          dateError={formErrors.selected_date}
-                          timeError={formErrors.scheduled_start}
-                        />
-                      </div>
-                    ) : null}
+                  {step === STEP_TIME ? (
+                    <div id="time-selection-section" className="space-y-6">
+                      <SectionHeader title={t('booking.steps.time')} subtitle={`${formatDuration(pricing.durationMinutes)} · ${serviceNames}`} />
+                      <AppointmentTimePicker
+                        date={form.selected_date}
+                        onDateChange={(value) => handleChange({ target: { name: 'selected_date', value } })}
+                        slots={availability}
+                        selectedStart={form.scheduled_start}
+                        onSelectSlot={(start) => {
+                          setForm((c) => ({ ...c, scheduled_start: start }));
+                          setFormErrors((c) => ({ ...c, scheduled_start: '' }));
+                          setPageError('');
+                          setNotice('');
+                        }}
+                        loading={loadingSlots}
+                        hasServices={hasSelectedProducts}
+                        isClosed={Boolean(availabilityMeta?.is_closed)}
+                        dateError={formErrors.selected_date}
+                        timeError={formErrors.scheduled_start}
+                      />
+                    </div>
+                  ) : null}
 
-                    {step === STEP_ADDONS ? (
-                      <>
-                        <SectionHeader
-                          title={t('booking.addons.title')}
-                          subtitle={t('booking.addons.subtitle', { percent: addonDiscountPercent })}
-                        />
-                        <div className="flex items-center gap-3 rounded-2xl bg-[#eef1ea] px-4 py-3">
-                          <span className="shrink-0 rounded-full bg-[#2a3923] px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.15em] text-white">
-                            -{addonDiscountPercent}%
-                          </span>
-                          <p className="text-sm text-[#2a3923]">
-                            {t('booking.addons.note')}
-                          </p>
-                        </div>
-                        <ServiceAccordionPicker
-                          products={addonCandidates}
-                          selectedIds={form.addon_session_option_ids}
-                          onSelect={handleAddonSelect}
-                          onRemove={handleAddonRemove}
-                          currency={pricing.currency}
-                          discountPercent={addonDiscountPercent}
-                        />
-                        {formErrors.addon_session_option_ids ? (
-                          <p className="text-xs font-medium text-red-600">{formErrors.addon_session_option_ids}</p>
-                        ) : null}
-                      </>
-                    ) : null}
-
-                    {step === STEP_DETAILS ? (
-                      <>
-                        <SectionHeader title={t('booking.details.title')} subtitle={t('booking.details.subtitle')} />
-                        <div className="grid gap-4 sm:grid-cols-2">
-                          <Field label={t('booking.details.firstName')} error={formErrors.first_name}>
-                            <input name="first_name" autoComplete="given-name" value={form.first_name} onChange={handleChange} placeholder={t('booking.details.firstName')} className={inputClasses} />
-                          </Field>
-                          <Field label={t('booking.details.lastName')} error={formErrors.last_name}>
-                            <input name="last_name" autoComplete="family-name" value={form.last_name} onChange={handleChange} placeholder={t('booking.details.lastName')} className={inputClasses} />
-                          </Field>
-                          <Field label={t('booking.details.email')} error={formErrors.email}>
-                            <input name="email" type="email" autoComplete="email" inputMode="email" value={form.email} onChange={handleChange} placeholder={t('booking.details.emailPlaceholder')} className={inputClasses} />
-                          </Field>
-                          <Field label={t('booking.details.phone')} error={formErrors.phone}>
-                            <input name="phone" type="tel" autoComplete="tel" inputMode="tel" value={form.phone} onChange={handleChange} placeholder="(929) 000-0000" className={inputClasses} />
-                          </Field>
-                        </div>
-                        <div className="space-y-5 border-t border-[#ede5d8] pt-5">
-                          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#6f7863]">{t('common.states.optional')}</p>
-                          <Field label={t('booking.details.notes')} hint={t('booking.details.notesHint')}>
-                            <textarea
-                              name="notes"
-                              rows="3"
-                              value={form.notes}
-                              onChange={handleChange}
-                              placeholder={t('booking.details.notesPlaceholder')}
-                              className={inputClasses}
-                            />
-                          </Field>
-                          <Field label={t('booking.details.image')} error={formErrors.inspiration} hint={t('booking.details.imageHint')}>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={handleFileChange}
-                              className="block w-full cursor-pointer rounded-xl border border-dashed border-[#d9cbbc] bg-white px-4 py-5 text-sm text-[#6f7863] transition file:mr-4 file:cursor-pointer file:rounded-lg file:border-0 file:bg-[#2a3923] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:uppercase file:tracking-wide file:text-white hover:border-[#2a3923]"
-                            />
-                            {inspoFile ? <p className="mt-1.5 text-xs text-[#6f7863]">✓ {inspoFile.name}</p> : null}
-                          </Field>
-                        </div>
-                      </>
-                    ) : null}
-
-                    {step === STEP_REVIEW ? (
-                      <>
-                        <SectionHeader title={t('booking.review.title')} subtitle={t('booking.review.subtitle')} />
-
-                        <div className="divide-y divide-[#ede5d8] rounded-2xl border border-[#d9cbbc] bg-white">
-                          <div className="flex items-start justify-between gap-3 p-4">
-                            <div className="min-w-0 flex-1 space-y-2">
-                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.services')}</p>
-                              {selectedProducts.map((product) => (
-                                <div key={product.id} className="flex items-baseline justify-between gap-3 text-sm">
-                                  <span className="font-semibold text-slate-900">{product.name}</span>
-                                  <span className="shrink-0 text-[#5e6755]">{formatDuration(product.duration_minutes)} · <span className="font-semibold text-[#2a3923]">{formatCurrency(product.price_cents, pricing.currency)}</span></span>
-                                </div>
-                              ))}
-                              {addonProducts.map((product) => (
-                                <div key={product.id} className="flex items-start justify-between gap-3 text-sm">
-                                  <span className="flex flex-col items-start gap-1">
-                                    <span className="font-semibold text-slate-900">{product.name}</span>
-                                    <span className="whitespace-nowrap rounded-full bg-[#eef1ea] px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-[#2a3923]">{t('booking.addons.badge', { percent: addonDiscountPercent })}</span>
-                                  </span>
-                                  <span className="shrink-0 text-right text-[#5e6755]">
-                                    {formatDuration(product.duration_minutes)} ·{' '}
-                                    <span className="line-through">{formatCurrency(product.price_cents, pricing.currency)}</span>{' '}
-                                    <span className="font-semibold text-[#2a3923]">{formatCurrency(discountedPriceCents(product.price_cents, addonDiscountPercent), pricing.currency)}</span>
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                            <EditLink onClick={() => goTo(STEP_SERVICE)} />
-                          </div>
-                          <div className="flex items-start justify-between gap-3 p-4">
-                            <div>
-                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.when')}</p>
-                              <p className="mt-1 text-sm font-semibold text-slate-900">{dateLabel} · {timeLabel}</p>
-                              <p className="text-xs text-[#6f7863]">{t('booking.review.durationTotal', { duration: formatDuration(pricing.durationMinutes) })}</p>
-                            </div>
-                            <EditLink onClick={() => goTo(STEP_TIME)} />
-                          </div>
-                          <div className="flex items-start justify-between gap-3 p-4">
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.who')}</p>
-                              <p className="mt-1 text-sm font-semibold text-slate-900">{form.first_name} {form.last_name}</p>
-                              <p className="break-words text-xs text-[#6f7863]">{form.email} · {form.phone}</p>
-                            </div>
-                            <EditLink onClick={() => goTo(STEP_DETAILS)} />
-                          </div>
-                        </div>
-
-                        <fieldset className="space-y-3">
-                          <legend className="mb-3 text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.howToPay')}</legend>
-                          <PaymentChoice
-                            checked={!form.pay_full_amount}
-                            onSelect={() => setForm((c) => ({ ...c, pay_full_amount: false }))}
-                            title={t('booking.review.depositTitle', { amount: formatCurrency(pricing.depositCents, pricing.currency) })}
-                            description={t('booking.review.depositBody', { percent: pricing.bookingFeePercent })}
-                          />
-                          <PaymentChoice
-                            checked={form.pay_full_amount}
-                            onSelect={() => setForm((c) => ({ ...c, pay_full_amount: true }))}
-                            title={t('booking.review.fullTitle', { amount: formatCurrency(pricing.totalCents, pricing.currency) })}
-                            description={t('booking.review.fullBody')}
-                          />
-                        </fieldset>
-                        <p className="inline-flex items-center gap-1.5 text-xs text-[#6f7863]">
-                          <LockIcon /> {t('booking.review.secure')}
+                  {step === STEP_ADDONS ? (
+                    <>
+                      <SectionHeader
+                        title={t('booking.addons.title')}
+                        subtitle={t('booking.addons.subtitle', { percent: addonDiscountPercent })}
+                      />
+                      <div className="flex items-center gap-3 rounded-2xl bg-[#eef1ea] px-4 py-3">
+                        <span className="shrink-0 rounded-full bg-[#2a3923] px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.15em] text-white">
+                          -{addonDiscountPercent}%
+                        </span>
+                        <p className="text-sm text-[#2a3923]">
+                          {t('booking.addons.note')}
                         </p>
-                      </>
-                    ) : null}
-                  </motion.div>
-                </AnimatePresence>
+                      </div>
+                      <ServiceAccordionPicker
+                        products={addonCandidates}
+                        selectedIds={form.addon_session_option_ids}
+                        onSelect={handleAddonSelect}
+                        onRemove={handleAddonRemove}
+                        currency={pricing.currency}
+                        discountPercent={addonDiscountPercent}
+                      />
+                      {formErrors.addon_session_option_ids ? (
+                        <p className="text-xs font-medium text-red-600">{formErrors.addon_session_option_ids}</p>
+                      ) : null}
+                    </>
+                  ) : null}
+
+                  {step === STEP_DETAILS ? (
+                    <>
+                      <SectionHeader title={t('booking.details.title')} subtitle={t('booking.details.subtitle')} />
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <Field label={t('booking.details.firstName')} error={formErrors.first_name}>
+                          <input name="first_name" autoComplete="given-name" value={form.first_name} onChange={handleChange} placeholder={t('booking.details.firstName')} className={inputClasses} />
+                        </Field>
+                        <Field label={t('booking.details.lastName')} error={formErrors.last_name}>
+                          <input name="last_name" autoComplete="family-name" value={form.last_name} onChange={handleChange} placeholder={t('booking.details.lastName')} className={inputClasses} />
+                        </Field>
+                        <Field label={t('booking.details.email')} error={formErrors.email}>
+                          <input name="email" type="email" autoComplete="email" inputMode="email" value={form.email} onChange={handleChange} placeholder={t('booking.details.emailPlaceholder')} className={inputClasses} />
+                        </Field>
+                        <Field label={t('booking.details.phone')} error={formErrors.phone}>
+                          <input name="phone" type="tel" autoComplete="tel" inputMode="tel" value={form.phone} onChange={handleChange} placeholder="(929) 000-0000" className={inputClasses} />
+                        </Field>
+                      </div>
+                      <div className="space-y-5 border-t border-[#ede5d8] pt-5">
+                        <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#6f7863]">{t('common.states.optional')}</p>
+                        <Field label={t('booking.details.notes')} hint={t('booking.details.notesHint')}>
+                          <textarea
+                            name="notes"
+                            rows="3"
+                            value={form.notes}
+                            onChange={handleChange}
+                            placeholder={t('booking.details.notesPlaceholder')}
+                            className={inputClasses}
+                          />
+                        </Field>
+                        <Field label={t('booking.details.image')} error={formErrors.inspiration} hint={t('booking.details.imageHint')}>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleFileChange}
+                            className="block w-full cursor-pointer rounded-xl border border-dashed border-[#d9cbbc] bg-white px-4 py-5 text-sm text-[#6f7863] transition file:mr-4 file:cursor-pointer file:rounded-lg file:border-0 file:bg-[#2a3923] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:uppercase file:tracking-wide file:text-white hover:border-[#2a3923]"
+                          />
+                          {inspoFile ? <p className="mt-1.5 text-xs text-[#6f7863]">✓ {inspoFile.name}</p> : null}
+                        </Field>
+                      </div>
+                    </>
+                  ) : null}
+
+                  {step === STEP_REVIEW ? (
+                    <>
+                      <SectionHeader title={t('booking.review.title')} subtitle={t('booking.review.subtitle')} />
+
+                      <div className="divide-y divide-[#ede5d8] rounded-2xl border border-[#d9cbbc] bg-white">
+                        <div className="flex items-start justify-between gap-3 p-4">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.services')}</p>
+                            {selectedProducts.map((product) => (
+                              <div key={product.id} className="flex items-baseline justify-between gap-3 text-sm">
+                                <span className="font-semibold text-slate-900">{product.name}</span>
+                                <span className="shrink-0 text-[#5e6755]">{formatDuration(product.duration_minutes)} · <span className="font-semibold text-[#2a3923]">{formatCurrency(product.price_cents, pricing.currency)}</span></span>
+                              </div>
+                            ))}
+                            {addonProducts.map((product) => (
+                              <div key={product.id} className="flex items-start justify-between gap-3 text-sm">
+                                <span className="flex flex-col items-start gap-1">
+                                  <span className="font-semibold text-slate-900">{product.name}</span>
+                                  <span className="whitespace-nowrap rounded-full bg-[#eef1ea] px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-[#2a3923]">{t('booking.addons.badge', { percent: addonDiscountPercent })}</span>
+                                </span>
+                                <span className="shrink-0 text-right text-[#5e6755]">
+                                  {formatDuration(product.duration_minutes)} ·{' '}
+                                  <span className="line-through">{formatCurrency(product.price_cents, pricing.currency)}</span>{' '}
+                                  <span className="font-semibold text-[#2a3923]">{formatCurrency(discountedPriceCents(product.price_cents, addonDiscountPercent), pricing.currency)}</span>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                          <EditLink onClick={() => goTo(STEP_SERVICE)} />
+                        </div>
+                        <div className="flex items-start justify-between gap-3 p-4">
+                          <div>
+                            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.when')}</p>
+                            <p className="mt-1 text-sm font-semibold text-slate-900">{dateLabel} · {timeLabel}</p>
+                            <p className="text-xs text-[#6f7863]">{t('booking.review.durationTotal', { duration: formatDuration(pricing.durationMinutes) })}</p>
+                          </div>
+                          <EditLink onClick={() => goTo(STEP_TIME)} />
+                        </div>
+                        <div className="flex items-start justify-between gap-3 p-4">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.who')}</p>
+                            <p className="mt-1 text-sm font-semibold text-slate-900">{form.first_name} {form.last_name}</p>
+                            <p className="break-words text-xs text-[#6f7863]">{form.email} · {form.phone}</p>
+                          </div>
+                          <EditLink onClick={() => goTo(STEP_DETAILS)} />
+                        </div>
+                      </div>
+
+                      <fieldset className="space-y-3">
+                        <legend className="mb-3 text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.howToPay')}</legend>
+                        <PaymentChoice
+                          checked={!form.pay_full_amount}
+                          onSelect={() => setForm((c) => ({ ...c, pay_full_amount: false }))}
+                          title={t('booking.review.depositTitle', { amount: formatCurrency(pricing.depositCents, pricing.currency) })}
+                          description={t('booking.review.depositBody', { percent: pricing.bookingFeePercent })}
+                        />
+                        <PaymentChoice
+                          checked={form.pay_full_amount}
+                          onSelect={() => setForm((c) => ({ ...c, pay_full_amount: true }))}
+                          title={t('booking.review.fullTitle', { amount: formatCurrency(pricing.totalCents, pricing.currency) })}
+                          description={t('booking.review.fullBody')}
+                        />
+                      </fieldset>
+                      <p className="inline-flex items-center gap-1.5 text-xs text-[#6f7863]">
+                        <LockIcon /> {t('booking.review.secure')}
+                      </p>
+                    </>
+                  ) : null}
+                </div>
               </Card>
 
               {/* Sticky action bar: the next step is always one tap away, however long the step is. */}

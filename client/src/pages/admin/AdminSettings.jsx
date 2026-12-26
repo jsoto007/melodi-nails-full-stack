@@ -759,11 +759,12 @@ export default function AdminSettings() {
                   {isEditing ? (
                     <div className="space-y-3 rounded-2xl border-t border-gray-200/70 pt-4 transition">
                       <div className="grid gap-3 sm:grid-cols-3 sm:items-end">
-                        <label className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
+                        <label htmlFor="service-name" className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
                           Nombre del servicio
                         </label>
                         <div className="sm:col-span-2">
                           <input
+                            id="service-name"
                             type="text"
                             value={sessionForm.name}
                             onChange={handleSessionFormChange('name')}
@@ -771,11 +772,12 @@ export default function AdminSettings() {
                             className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-0"
                           />
                         </div>
-                        <label className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
+                        <label htmlFor="service-tagline" className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
                           Tagline
                         </label>
                         <div className="sm:col-span-2">
                           <input
+                            id="service-tagline"
                             type="text"
                             value={sessionForm.tagline}
                             onChange={handleSessionFormChange('tagline')}
@@ -783,11 +785,12 @@ export default function AdminSettings() {
                             className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-0"
                           />
                         </div>
-                        <label className="self-start pt-2 text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
+                        <label htmlFor="service-description" className="self-start pt-2 text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
                           Descripción
                         </label>
                         <div className="sm:col-span-2">
                           <textarea
+                            id="service-description"
                             rows={3}
                             value={sessionForm.description}
                             onChange={handleSessionFormChange('description')}
@@ -795,11 +798,12 @@ export default function AdminSettings() {
                             className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-0"
                           />
                         </div>
-                        <label className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
+                        <label htmlFor="service-category" className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
                           Categoría
                         </label>
                         <div className="sm:col-span-2">
                           <select
+                            id="service-category"
                             value={sessionForm.category}
                             onChange={handleSessionFormChange('category')}
                             className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-0"
@@ -810,11 +814,12 @@ export default function AdminSettings() {
                             ))}
                           </select>
                         </div>
-                        <label className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
+                        <label htmlFor="service-durationHours" className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
                           Duración (horas)
                         </label>
                         <div className="sm:col-span-2">
                           <input
+                            id="service-durationHours"
                             type="text"
                             value={sessionForm.durationHours}
                             onChange={handleSessionFormChange('durationHours')}
@@ -822,11 +827,12 @@ export default function AdminSettings() {
                             className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 transition focus:border-gray-900 focus:outline-none focus:ring-0"
                           />
                         </div>
-                        <label className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
+                        <label htmlFor="service-price" className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
                           Precio (USD)
                         </label>
                         <div className="sm:col-span-2">
                           <input
+                            id="service-price"
                             type="text"
                             value={sessionForm.price}
                             onChange={handleSessionFormChange('price')}

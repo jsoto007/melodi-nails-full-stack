@@ -1093,12 +1093,17 @@ export default function AppointmentDetails() {
         {/* ── Lightbox overlay ── */}
         {selectedPreviewAsset ? (
           <div
+            role="presentation"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-3 py-6 sm:px-6"
-            onClick={handleClosePreview}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) handleClosePreview();
+            }}
           >
             <div
               className="relative z-10 flex w-full max-w-5xl max-h-[90vh] flex-col gap-4 overflow-y-auto rounded-3xl bg-white p-4 shadow-2xl ring-1 ring-black/10 sm:p-6"
-              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Asset viewer"
             >
               <button
                 type="button"

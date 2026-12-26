@@ -1,13 +1,11 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
-import { QueryClientProvider } from '@tanstack/react-query';
 import App from './App.jsx';
 import { AuthProvider } from './contexts/AuthContext.jsx';
 import { AppProvider } from './contexts/AppContext.jsx';
 import { LanguageProvider } from './contexts/LanguageContext.jsx';
 import './index.css';
-import { queryClient } from './lib/queryClient.js';
 
 // After a deploy, a tab opened earlier asks for page files that no longer exist.
 // Reload once to pick up the new build; the timestamp stops a reload loop.
@@ -25,16 +23,14 @@ window.addEventListener('vite:preloadError', (event) => {
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <AppProvider>
-          <LanguageProvider>
-            <AuthProvider>
-              <App />
-            </AuthProvider>
-          </LanguageProvider>
-        </AppProvider>
-      </BrowserRouter>
-    </QueryClientProvider>
+    <BrowserRouter>
+      <AppProvider>
+        <LanguageProvider>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </LanguageProvider>
+      </AppProvider>
+    </BrowserRouter>
   </React.StrictMode>
 );

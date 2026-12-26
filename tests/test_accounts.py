@@ -184,3 +184,14 @@ def test_pages_carry_security_headers(api_app):
     assert "Strict-Transport-Security" not in headers  # local http
     api_app.config["SESSION_COOKIE_SECURE"] = True
     assert "Strict-Transport-Security" in Api(api_app).get("/api/testimonials").headers
+
+
+def test_admin_password_can_be_changed_from_the_command_line(api_app):
+    admin = make_admin()
+    run = api_app.test_cli_runner().invoke
+    changed = run(args=["set-admin-password", "Admin@example.com"], input="a-new-secret\na-new-secret\n")
+    assert changed.exit_code == 0 and "a-new-secret" not in changed.output
+    db.session.refresh(admin)
+    assert admin.check_password("a-new-secret")
+    assert run(args=["set-admin-password", "admin@example.com"], input="short\nshort\n").exit_code == 1
+    assert run(args=["set-admin-password", "x@example.com"], input="a-new-secret\na-new-secret\n").exit_code == 1
