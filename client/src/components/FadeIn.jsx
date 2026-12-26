@@ -26,6 +26,9 @@ export default function FadeIn({
     return () => observer.disconnect();
   }, [isShown]);
 
+  // Content added after the first render (a notice, loaded results) must not wait its turn.
+  const firstCountRef = useRef(React.Children.toArray(children).length);
+
   return (
     <Component ref={containerRef} className={className} {...rest}>
       {React.Children.toArray(children).map((child, index) => (
@@ -33,7 +36,9 @@ export default function FadeIn({
           key={child.key ?? index}
           className={`fade-in-item ${childClassName}`}
           data-shown={isShown}
-          style={{ animationDelay: `${index * delayStep}s` }}
+          style={{
+            animationDelay: `${index < firstCountRef.current ? index * delayStep : 0}s`,
+          }}
         >
           {child}
         </div>

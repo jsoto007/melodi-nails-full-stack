@@ -6,6 +6,7 @@ import Dialog from '../../components/Dialog.jsx';
 import SectionTitle from '../../components/SectionTitle.jsx';
 import { useAdminDashboard } from './AdminDashboardContext.jsx';
 import { apiGet } from '../../lib/api.js';
+import { parseUtcDate } from '../../lib/studioTime.js';
 
 const METRIC_KEYS = [
   { key: 'total_users', label: 'Total users' },
@@ -1048,7 +1049,7 @@ export default function AdminSettings() {
               <p className="text-xs text-gray-500">{log.details || 'No details provided.'}</p>
               <p className="text-[11px] uppercase tracking-[0.25em] text-gray-400">
                 {log.admin?.name ?? 'System'} · {log.ip_address || 'n/a'} ·{' '}
-                {log.created_at ? new Date(log.created_at).toLocaleString() : ''}
+                {parseUtcDate(log.created_at)?.toLocaleString() ?? ''}
               </p>
             </div>
           ))}

@@ -219,8 +219,12 @@ export default function ClientProfilePage() {
       setProfileStatus(t('portal.profile.personal.saved'));
       setIsEditingProfile(false);
       refresh();
-    } catch {
-      setProfileError(t('portal.profile.personal.failure'));
+    } catch (error) {
+      setProfileError(
+        t(
+          `portal.profile.personal.${error.body?.code === 'email_in_use' ? 'emailInUse' : 'failure'}`
+        )
+      );
     } finally {
       setIsSavingProfile(false);
     }
@@ -567,6 +571,15 @@ export default function ClientProfilePage() {
             {isEditingProfile ? t('portal.profile.personal.exitEdit') : t('portal.profile.personal.editDetails')}
           </Button>
         </div>
+        {/* Outside the form: saving closes it. */}
+        {profileStatus ? (
+          <p
+            role="status"
+            className="text-xs uppercase tracking-[0.3em] text-emerald-600"
+          >
+            {profileStatus}
+          </p>
+        ) : null}
         {isEditingProfile ? (
           <form className="space-y-5" onSubmit={handleProfileSubmit}>
             <div className="grid gap-4 md:grid-cols-2">
@@ -609,8 +622,11 @@ export default function ClientProfilePage() {
                 />
               </label>
             </div>
-            {profileStatus ? <p className="text-xs uppercase tracking-[0.3em] text-emerald-600">{profileStatus}</p> : null}
-            {profileError ? <p className="text-xs uppercase tracking-[0.3em] text-rose-600">{profileError}</p> : null}
+            {profileError ? (
+              <p className="text-xs uppercase tracking-[0.3em] text-rose-600">
+                {profileError}
+              </p>
+            ) : null}
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" disabled={isSavingProfile}>
                 {isSavingProfile ? t('common.states.saving') : t('portal.profile.personal.save')}

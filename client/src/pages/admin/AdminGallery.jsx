@@ -5,6 +5,7 @@ import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import SectionTitle from '../../components/SectionTitle.jsx';
 import { resolveApiUrl } from '../../lib/api.js';
 import { useAdminDashboard } from './AdminDashboardContext.jsx';
+import { parseUtcDate } from '../../lib/studioTime.js';
 import {
   getClientSideUploadError,
   getUploadErrorMessage,
@@ -647,7 +648,8 @@ export default function AdminGallery() {
                     className="h-40 w-full rounded-xl object-cover"
                   />
                   <p className="mt-2 text-xs text-gray-500">
-                    Uploaded {item.created_at ? new Date(item.created_at).toLocaleDateString() : 'Unknown'}
+                    Uploaded{' '}
+                    {parseUtcDate(item.created_at)?.toLocaleDateString() ?? 'Unknown'}
                   </p>
                 </div>
                 <div className="space-y-3">

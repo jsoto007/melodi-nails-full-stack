@@ -159,7 +159,7 @@ def update_account_profile():
                 or AdminAccount.query.filter(func.lower(AdminAccount.email) == email_value).first()
             )
             if conflict:
-                return jsonify({"error": "Email already in use."}), 400
+                return jsonify({"error": "Email already in use.", "code": "email_in_use"}), 400
             user.email = email_value
             user.email_verified_at = None  # only the old address was verified
 

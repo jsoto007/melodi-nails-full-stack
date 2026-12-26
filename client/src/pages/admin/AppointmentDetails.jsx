@@ -9,6 +9,8 @@ import { ASSET_KIND_OPTIONS, useAdminDashboard } from './AdminDashboardContext.j
 import { getAppointmentTypeLabel } from '../../lib/appointments.js';
 import { formatStatusLabel, getStatusBadgeClasses } from '../../lib/statusStyles.js';
 import { shouldIgnoreHotkeys } from '../../lib/hotkeys.js';
+import { STUDIO_TIME_ZONE } from '../../i18n/index.js';
+import { parseStudioDate, parseUtcDate } from '../../lib/studioTime.js';
 
 const INITIAL_ASSET_DRAFT = {
   kind: 'note',
@@ -39,11 +41,8 @@ function formatDateTime(value) {
   if (!value) {
     return 'Not scheduled';
   }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return 'Not scheduled';
-  }
-  return date.toLocaleString();
+  const date = parseStudioDate(value);
+  return date ? date.toLocaleString([], { timeZone: STUDIO_TIME_ZONE }) : 'Not scheduled';
 }
 
 function formatDuration(minutes) {
@@ -255,7 +254,11 @@ export default function AppointmentDetails() {
   useEffect(() => {
     const fresh = appointments.find((entry) => entry.id === appointmentNumericId);
     if (fresh) {
-      setAppointment(fresh);
+      // Lists come without files; keep the ones this page loaded.
+      setAppointment((prev) => ({
+        ...fresh,
+        assets: (prev?.id === fresh.id ? prev.assets : null) ?? fresh.assets,
+      }));
     }
   }, [appointments, appointmentNumericId]);
 
@@ -344,6 +347,7 @@ export default function AppointmentDetails() {
         is_visible_to_client: assetDraft.is_visible_to_client,
         uploaded_by_admin_id: currentAdmin?.id
       });
+      await reloadAppointment();
       resetAssetForm();
     } catch (err) {
       setFeedback({ tone: 'offline', message: getErrorMessage(err, 'Unable to add asset.') });
@@ -518,6 +522,7 @@ export default function AppointmentDetails() {
         is_visible_to_client: true,
         uploaded_by_admin_id: currentAdmin?.id
       });
+      await reloadAppointment();
     } catch (err) {
       setFeedback({ tone: 'error', message: getErrorMessage(err, 'Unable to upload image.') });
     } finally {
@@ -1077,9 +1082,14 @@ export default function AppointmentDetails() {
                     </div>
                   </div>
                   <p className="mt-3 text-xs font-semibold uppercase tracking-[0.25em] text-gray-500">
-                    Uploaded by {asset.uploaded_by_admin?.name || asset.uploaded_by_client?.display_name || 'unknown'}
+                    Uploaded by{' '}
+                    {asset.uploaded_by_admin?.name ||
+                      asset.uploaded_by_client?.display_name ||
+                      'unknown'}
                   </p>
-                  <p className="text-xs text-gray-500">{asset.created_at ? new Date(asset.created_at).toLocaleString() : ''}</p>
+                  <p className="text-xs text-gray-500">
+                    {parseUtcDate(asset.created_at)?.toLocaleString() ?? ''}
+                  </p>
                 </div>
               );
             })}
@@ -1090,148 +1100,180 @@ export default function AppointmentDetails() {
             ) : null}
           </div>
         </Card>
-        {/* ── Lightbox overlay ── */}
-        {selectedPreviewAsset ? (
+      </FadeIn>
+      {/* ── Lightbox overlay ── */}
+      {selectedPreviewAsset ? (
+        <div
+          role="presentation"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-3 py-6 sm:px-6"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) handleClosePreview();
+          }}
+        >
           <div
-            role="presentation"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-3 py-6 sm:px-6"
-            onClick={(event) => {
-              if (event.target === event.currentTarget) handleClosePreview();
-            }}
+            className="relative z-10 flex w-full max-w-5xl max-h-[90vh] flex-col gap-4 overflow-y-auto rounded-3xl bg-white p-4 shadow-2xl ring-1 ring-black/10 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Asset viewer"
           >
-            <div
-              className="relative z-10 flex w-full max-w-5xl max-h-[90vh] flex-col gap-4 overflow-y-auto rounded-3xl bg-white p-4 shadow-2xl ring-1 ring-black/10 sm:p-6"
-              role="dialog"
-              aria-modal="true"
-              aria-label="Asset viewer"
+            <button
+              type="button"
+              onClick={handleClosePreview}
+              className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-700 shadow-sm transition hover:scale-105 hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
+              aria-label="Close asset viewer"
             >
-              <button
-                type="button"
-                onClick={handleClosePreview}
-                className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-700 shadow-sm transition hover:scale-105 hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
-                aria-label="Close asset viewer"
-              >
-                <span className="text-lg leading-none">×</span>
-              </button>
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
-                  Asset viewer
-                </p>
-                <div className="flex items-center gap-2">
-                  <Button type="button" variant="ghost" onClick={() => handlePreviewNav('prev')}>
-                    Prev
-                  </Button>
-                  <Button type="button" variant="ghost" onClick={() => handlePreviewNav('next')}>
-                    Next
-                  </Button>
-                </div>
-              </div>
-              <div className="grid gap-4 lg:grid-cols-3 lg:items-start">
-                <div className="lg:col-span-2">
-                  {(() => {
-                    const current = selectedPreviewAsset;
-                    const currentUrl = current?.resolvedUrl;
-                    const isImage = currentUrl && isImageAsset(current.kind, currentUrl);
-                    const isPdf = currentUrl && isPdfUrl(currentUrl);
-                    if (isImage) {
-                      return (
-                        <div className="overflow-hidden rounded-2xl border border-gray-200 bg-gray-100">
-                          <img
-                            src={currentUrl}
-                            alt={`${current.kind || 'Asset'} preview`}
-                            className="h-[360px] w-full cursor-pointer object-contain sm:h-[420px]"
-                          />
-                        </div>
-                      );
-                    }
-                    if (isPdf) {
-                      return (
-                        <div className="overflow-hidden rounded-2xl border border-gray-200 bg-gray-100">
-                          <iframe
-                            title={`${current.kind || 'Asset'} document`}
-                            src={currentUrl}
-                            className="h-[360px] w-full sm:h-[420px]"
-                          />
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="flex h-[240px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-gray-300 bg-gray-50 text-center text-sm text-gray-600">
-                        <p className="text-base font-semibold uppercase">{getFileExtension(currentUrl) || 'File'}</p>
-                        <p className="text-xs uppercase tracking-[0.3em] text-gray-500">
-                          Preview not available
-                        </p>
-                      </div>
-                    );
-                  })()}
-                </div>
-                <div className="space-y-3">
-                  {(() => {
-                    const current = selectedPreviewAsset;
-                    const label = current.kind ? current.kind.replace(/_/g, ' ') : 'Asset';
-                    return (
-                      <>
-                        <div className="space-y-2">
-                          <p className="text-xs uppercase tracking-[0.3em] text-gray-500">{label}</p>
-                          <p className="break-all text-sm text-gray-700">
-                            {current.note_text || 'File attached'}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            onClick={() => downloadAsset(current.resolvedUrl, `${current.kind || 'file'}-${current.id}`)}
-                          >
-                            ↓ Download
-                          </Button>
-                          <Button type="button" variant="ghost" onClick={() => handlePreviewNav('prev')}>
-                            Previous
-                          </Button>
-                          <Button type="button" variant="ghost" onClick={() => handlePreviewNav('next')}>
-                            Next
-                          </Button>
-                        </div>
-                        <p className="text-[11px] uppercase tracking-[0.25em] text-gray-400">
-                          Uploaded by{' '}
-                          {current.uploaded_by_admin?.name || current.uploaded_by_client?.display_name || 'unknown'}
-                        </p>
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
-              <div className="-mx-2 mt-2 flex gap-2 overflow-x-auto px-2 pb-1">
-                {previewableAssets.map((asset) => {
-                  const thumbUrl = asset.resolvedUrl;
-                  const isImageThumb = thumbUrl && isImageAsset(asset.kind, thumbUrl);
-                  const isActive = selectedPreviewAsset?.id === asset.id;
-                  return (
-                    <button
-                      type="button"
-                      key={asset.id}
-                      onClick={() => handleOpenPreview(asset.id)}
-                      className={`flex h-20 w-20 flex-shrink-0 items-center justify-center rounded-xl border text-xs uppercase transition ${isActive
-                        ? 'border-gray-900 ring-2 ring-gray-900'
-                        : 'border-gray-200'
-                        }`}
-                      aria-label={`Open ${asset.kind || 'asset'} preview`}
-                    >
-                      {isImageThumb ? (
-                        <img src={thumbUrl} alt={`${asset.kind || 'Asset'} thumbnail`} className="h-full w-full rounded-lg object-cover cursor-pointer" />
-                      ) : (
-                        <span className="text-[11px] tracking-[0.2em] text-gray-600">
-                          {getFileExtension(thumbUrl) || 'File'}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+              <span className="text-lg leading-none">×</span>
+            </button>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-[0.3em] text-gray-500">
+                Asset viewer
+              </p>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => handlePreviewNav('prev')}
+                >
+                  Prev
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => handlePreviewNav('next')}
+                >
+                  Next
+                </Button>
               </div>
             </div>
+            <div className="grid gap-4 lg:grid-cols-3 lg:items-start">
+              <div className="lg:col-span-2">
+                {(() => {
+                  const current = selectedPreviewAsset;
+                  const currentUrl = current?.resolvedUrl;
+                  const isImage = currentUrl && isImageAsset(current.kind, currentUrl);
+                  const isPdf = currentUrl && isPdfUrl(currentUrl);
+                  if (isImage) {
+                    return (
+                      <div className="overflow-hidden rounded-2xl border border-gray-200 bg-gray-100">
+                        <img
+                          src={currentUrl}
+                          alt={`${current.kind || 'Asset'} preview`}
+                          className="h-[360px] w-full cursor-pointer object-contain sm:h-[420px]"
+                        />
+                      </div>
+                    );
+                  }
+                  if (isPdf) {
+                    return (
+                      <div className="overflow-hidden rounded-2xl border border-gray-200 bg-gray-100">
+                        <iframe
+                          title={`${current.kind || 'Asset'} document`}
+                          src={currentUrl}
+                          className="h-[360px] w-full sm:h-[420px]"
+                        />
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="flex h-[240px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-gray-300 bg-gray-50 text-center text-sm text-gray-600">
+                      <p className="text-base font-semibold uppercase">
+                        {getFileExtension(currentUrl) || 'File'}
+                      </p>
+                      <p className="text-xs uppercase tracking-[0.3em] text-gray-500">
+                        Preview not available
+                      </p>
+                    </div>
+                  );
+                })()}
+              </div>
+              <div className="space-y-3">
+                {(() => {
+                  const current = selectedPreviewAsset;
+                  const label = current.kind ? current.kind.replace(/_/g, ' ') : 'Asset';
+                  return (
+                    <>
+                      <div className="space-y-2">
+                        <p className="text-xs uppercase tracking-[0.3em] text-gray-500">
+                          {label}
+                        </p>
+                        <p className="break-all text-sm text-gray-700">
+                          {current.note_text || 'File attached'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() =>
+                            downloadAsset(
+                              current.resolvedUrl,
+                              `${current.kind || 'file'}-${current.id}`
+                            )
+                          }
+                        >
+                          ↓ Download
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          onClick={() => handlePreviewNav('prev')}
+                        >
+                          Previous
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          onClick={() => handlePreviewNav('next')}
+                        >
+                          Next
+                        </Button>
+                      </div>
+                      <p className="text-[11px] uppercase tracking-[0.25em] text-gray-400">
+                        Uploaded by{' '}
+                        {current.uploaded_by_admin?.name ||
+                          current.uploaded_by_client?.display_name ||
+                          'unknown'}
+                      </p>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+            <div className="-mx-2 mt-2 flex gap-2 overflow-x-auto px-2 pb-1">
+              {previewableAssets.map((asset) => {
+                const thumbUrl = asset.resolvedUrl;
+                const isImageThumb = thumbUrl && isImageAsset(asset.kind, thumbUrl);
+                const isActive = selectedPreviewAsset?.id === asset.id;
+                return (
+                  <button
+                    type="button"
+                    key={asset.id}
+                    onClick={() => handleOpenPreview(asset.id)}
+                    className={`flex h-20 w-20 flex-shrink-0 items-center justify-center rounded-xl border text-xs uppercase transition ${
+                      isActive
+                        ? 'border-gray-900 ring-2 ring-gray-900'
+                        : 'border-gray-200'
+                    }`}
+                    aria-label={`Open ${asset.kind || 'asset'} preview`}
+                  >
+                    {isImageThumb ? (
+                      <img
+                        src={thumbUrl}
+                        alt={`${asset.kind || 'Asset'} thumbnail`}
+                        className="h-full w-full rounded-lg object-cover cursor-pointer"
+                      />
+                    ) : (
+                      <span className="text-[11px] tracking-[0.2em] text-gray-600">
+                        {getFileExtension(thumbUrl) || 'File'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        ) : null}
-      </FadeIn>
+        </div>
+      ) : null}
     </main>
   );
 }

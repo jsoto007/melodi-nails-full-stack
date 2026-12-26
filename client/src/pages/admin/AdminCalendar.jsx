@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { addDays, addMinutes, addMonths } from 'date-fns';
+import { formatInTimeZone, fromZonedTime } from 'date-fns-tz';
 import Button from '../../components/Button.jsx';
 import Card from '../../components/Card.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
@@ -8,6 +10,7 @@ import SectionTitle from '../../components/SectionTitle.jsx';
 import { useAdminDashboard } from './AdminDashboardContext.jsx';
 import { getAppointmentTypeLabel } from '../../lib/appointments.js';
 import { formatStatusLabel, getStatusBadgeClasses } from '../../lib/statusStyles.js';
+import { parseStudioDate, parseUtcDate } from '../../lib/studioTime.js';
 
 const NEW_APPOINTMENT_TEMPLATE = {
   client_id: '',
@@ -46,6 +49,8 @@ const WEEK_LABELS = {
 
 const MINIMUM_APPOINTMENT_DURATION_MINUTES = 60;
 const SLOT_INTERVAL_MINUTES = 60;
+// Same step as the times offered to customers (DEFAULT_SLOT_INTERVAL_MINUTES on the server).
+const BOOKING_STEP_MINUTES = 5;
 
 const STATUS_OPTIONS = [
   { value: 'pending', label: 'Pending' },
@@ -53,15 +58,12 @@ const STATUS_OPTIONS = [
   { value: 'cancelled', label: 'Cancelled' }
 ];
 
-import { formatInTimeZone, toZonedTime, fromZonedTime } from 'date-fns-tz';
-import { format, addMinutes, startOfDay, getDay, addDays, startOfMonth } from 'date-fns';
-
 const TIMEZONE = 'America/New_York';
 
 function formatNycDateTime(value) {
   if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
+  const date = parseStudioDate(value);
+  if (!date) return null;
   return formatInTimeZone(date, TIMEZONE, "yyyy-MM-dd'T'HH:mm");
 }
 
@@ -95,60 +97,40 @@ function formatClosureDate(value) {
 
 function formatNycDateKey(value) {
   if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
+  const date = parseStudioDate(value);
+  if (!date) return null;
   return formatInTimeZone(date, TIMEZONE, 'yyyy-MM-dd');
 }
 
-// Helper to get a Date object representing the start of the day in NYC
-function startOfDayNyc(source) {
-  const date = new Date(source);
-  if (Number.isNaN(date.getTime())) return null;
-
-  // Convert to zoned time, set to midnight, convert back to get the instant
-  const zoned = toZonedTime(date, TIMEZONE);
-  const start = startOfDay(zoned);
-  // We want to return a date object that *behaves* like the start of the day in the calendar logic.
-  // The existing logic seems to rely on local date objects. 
-  // To keep it simple for the calendar grid which just needs "days", we can stick to the existing approach 
-  // but be careful about crossing DST boundaries if we were doing strict math.
-  // However, since we are replacing the whole block, let's use date-fns which is more robust.
-  return start;
+// A calendar day is held as noon in New York on that date: whatever zone this device is
+// in, formatting it in TIMEZONE gives the right date, and adding days never skips one
+// when the clocks change.
+function nycNoon(source) {
+  const dateKey = formatNycDateKey(source);
+  return dateKey ? fromZonedTime(`${dateKey}T12:00:00`, TIMEZONE) : null;
 }
 
 function startOfWeekNyc(source) {
-  const start = startOfDayNyc(source);
-  if (!start) return null;
-  const day = getDay(start); // 0 = Sunday
-  const offset = day === 0 ? -6 : 1 - day; // Monday is 1
-  return addDays(start, offset);
-}
-
-function startOfMonthNyc(source) {
-  const start = startOfDayNyc(source);
-  if (!start) return null;
-  return startOfMonth(start);
+  const day = nycNoon(source);
+  // ISO weekday: Monday is 1, Sunday is 7.
+  return day ? addDays(day, 1 - Number(formatInTimeZone(day, TIMEZONE, 'i'))) : null;
 }
 
 function getMonthGridDaysNyc(source) {
-  const monthStart = startOfMonthNyc(source);
-  if (!monthStart) return [];
+  const monthStart = fromZonedTime(
+    `${formatInTimeZone(source, TIMEZONE, 'yyyy-MM')}-01T12:00:00`,
+    TIMEZONE
+  );
   const gridStart = startOfWeekNyc(monthStart);
-  if (!gridStart) return [];
-
-  const days = [];
-  for (let i = 0; i < 42; i++) {
-    days.push(addDays(gridStart, i));
-  }
-  return days;
+  return Array.from({ length: 42 }, (_, index) => addDays(gridStart, index));
 }
 
 function formatAppointmentTimeRange(appointment) {
   if (!appointment?.scheduled_start) {
     return 'Awaiting schedule';
   }
-  const start = new Date(appointment.scheduled_start);
-  if (Number.isNaN(start.getTime())) {
+  const start = parseStudioDate(appointment.scheduled_start);
+  if (!start) {
     return 'Awaiting schedule';
   }
   const end = addMinutes(start, appointment.duration_minutes || SLOT_INTERVAL_MINUTES);
@@ -218,36 +200,27 @@ function buildAppointmentCreatePayload(draft) {
   };
 }
 
-function isHourAligned(value) {
-  if (!value) return true;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return false;
-  return date.getMinutes() === 0 && date.getSeconds() === 0;
-}
-
+// Snaps to the step the booking page uses, so saving a change to an 11:45 appointment
+// leaves it at 11:45.
 function alignScheduledStartInput(value) {
-  if (!value) return '';
-  if (isHourAligned(value)) return value;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  date.setMinutes(0, 0, 0);
-  // Re-format using the same 'yyy-MM-ddTHH:mm' style
-  return format(date, "yyyy-MM-dd'T'HH:mm");
+  const match = /^(.+T\d{2}):(\d{2})/.exec(value || '');
+  if (!match) return value || '';
+  const minutes =
+    Math.floor(Number(match[2]) / BOOKING_STEP_MINUTES) * BOOKING_STEP_MINUTES;
+  return `${match[1]}:${String(minutes).padStart(2, '0')}`;
 }
 
 function alignDurationInput(value) {
-  if (!value) {
-    return '';
-  }
   const minutes = Number(value);
-  if (Number.isNaN(minutes) || minutes <= 0) {
+  if (!value || Number.isNaN(minutes) || minutes <= 0) {
     return '';
   }
   const aligned = Math.max(
     MINIMUM_APPOINTMENT_DURATION_MINUTES,
-    Math.ceil(minutes / SLOT_INTERVAL_MINUTES) * SLOT_INTERVAL_MINUTES
+    Math.ceil(minutes / BOOKING_STEP_MINUTES) * BOOKING_STEP_MINUTES
   );
-  return String(aligned);
+  // Same type as the draft holds, so an untouched value counts as unchanged.
+  return typeof value === 'number' ? aligned : String(aligned);
 }
 
 function ensureMinimumDurationMinutes(value) {
@@ -493,6 +466,7 @@ export default function AdminCalendar() {
     state: { appointments, appointmentsPagination, admins, schedule, loading, users, appointmentsLoading },
     actions: {
       setFeedback,
+      loadAppointmentsBetween,
       createAppointment,
       updateAppointment,
       deleteAppointment,
@@ -527,7 +501,7 @@ export default function AdminCalendar() {
   const [viewMode, setViewMode] = useState('month');
   const [clientSearchQuery, setClientSearchQuery] = useState('');
   const [showClientSearchResults, setShowClientSearchResults] = useState(false);
-  const [focusDate, setFocusDate] = useState(() => new Date());
+  const [focusDate, setFocusDate] = useState(() => nycNoon(new Date()));
   const [dayModalDate, setDayModalDate] = useState(null);
   const [selectedAppointmentId, setSelectedAppointmentId] = useState(null);
   const initialAppointmentsLoadRef = useRef(false);
@@ -602,8 +576,11 @@ export default function AdminCalendar() {
   const filteredAppointments = useMemo(() => {
     const query = appointmentSearchQuery.trim().toLowerCase();
     const scheduleTime = (appointment) =>
-      appointment.scheduled_start ? new Date(appointment.scheduled_start).getTime() : null;
-    const createdTime = (appointment) => (appointment.created_at ? new Date(appointment.created_at).getTime() : 0);
+      appointment.scheduled_start
+        ? parseStudioDate(appointment.scheduled_start).getTime()
+        : null;
+    const createdTime = (appointment) =>
+      appointment.created_at ? new Date(appointment.created_at).getTime() : 0;
     const matchesQuery = (appointment) => {
       if (!query) {
         return true;
@@ -698,8 +675,12 @@ export default function AdminCalendar() {
     });
     map.forEach((bucket) => {
       bucket.sort((a, b) => {
-        const aTime = a.scheduled_start ? new Date(a.scheduled_start).getTime() : 0;
-        const bTime = b.scheduled_start ? new Date(b.scheduled_start).getTime() : 0;
+        const aTime = a.scheduled_start
+          ? parseStudioDate(a.scheduled_start).getTime()
+          : 0;
+        const bTime = b.scheduled_start
+          ? parseStudioDate(b.scheduled_start).getTime()
+          : 0;
         return aTime - bTime;
       });
     });
@@ -713,6 +694,17 @@ export default function AdminCalendar() {
   }, [weekStart]);
 
   const monthDays = useMemo(() => getMonthGridDaysNyc(focusDate), [focusDate]);
+
+  const monthStartKey = formatNycDateKey(monthDays[0]);
+  const monthEndKey = formatNycDateKey(monthDays[monthDays.length - 1]);
+  useEffect(() => {
+    loadAppointmentsBetween(monthStartKey, monthEndKey).catch(() => {
+      setFeedback({
+        tone: 'error',
+        message: 'Some appointments could not be loaded. Refresh the page.',
+      });
+    });
+  }, [loadAppointmentsBetween, monthStartKey, monthEndKey, setFeedback]);
 
   const calendarHeadline = useMemo(() => {
     if (viewMode === 'month') {
@@ -982,6 +974,7 @@ export default function AdminCalendar() {
         setNewAppointmentDraft(NEW_APPOINTMENT_TEMPLATE);
         setClientSearchQuery('');
         setShowClientSearchResults(false);
+        setShowCreateForm(false);
       } else if (activeConfirmation.type === 'update') {
         await updateAppointment(activeConfirmation.appointmentId, activeConfirmation.payload);
       } else if (activeConfirmation.type === 'delete') {
@@ -992,20 +985,8 @@ export default function AdminCalendar() {
       } else if (activeConfirmation.type === 'schedule') {
         await updateSchedule(activeConfirmation.payload);
       }
-    } catch (err) {
-      setFeedback({
-        tone: 'offline',
-        message:
-          activeConfirmation.type === 'create'
-            ? 'Unable to create appointment.'
-            : activeConfirmation.type === 'update'
-              ? 'Unable to update appointment.'
-              : activeConfirmation.type === 'delete'
-                ? 'Unable to delete appointment.'
-                : activeConfirmation.type === 'closureDelete'
-                  ? 'Unable to remove closure.'
-                  : 'Unable to update studio schedule.'
-      });
+    } catch {
+      // The dashboard context has already shown the server's reason.
       if (shouldCloseEditor && activeConfirmation.type === 'update') {
         const latestAppointment = appointments.find((entry) => entry.id === activeConfirmation.appointmentId);
         if (latestAppointment) {
@@ -1076,15 +1057,9 @@ export default function AdminCalendar() {
 
   const handleChangeFocus = (direction) => {
     setFocusDate((prev) => {
-      const next = new Date(prev);
-      if (viewMode === 'day') {
-        next.setDate(prev.getDate() + direction);
-      } else if (viewMode === 'week') {
-        next.setDate(prev.getDate() + direction * 7);
-      } else {
-        next.setMonth(prev.getMonth() + direction);
-      }
-      return next;
+      if (viewMode === 'day') return addDays(prev, direction);
+      if (viewMode === 'week') return addDays(prev, direction * 7);
+      return addMonths(prev, direction);
     });
   };
 
@@ -1096,8 +1071,8 @@ export default function AdminCalendar() {
   };
 
   const openDayModal = (date) => {
-    const nextDate = new Date(date);
-    if (Number.isNaN(nextDate.getTime())) {
+    const nextDate = nycNoon(date);
+    if (!nextDate) {
       return;
     }
     setFocusDate(nextDate);
@@ -1110,17 +1085,15 @@ export default function AdminCalendar() {
 
   const handleDayModalChange = (direction) => {
     setDayModalDate((prev) => {
-      const base = prev || focusDate || new Date();
-      const next = new Date(base);
-      next.setDate(base.getDate() + direction);
+      const next = addDays(prev || focusDate, direction);
       setFocusDate(next);
       return next;
     });
   };
 
   const setFocusDay = (date) => {
-    const nextDate = new Date(date);
-    if (Number.isNaN(nextDate.getTime())) {
+    const nextDate = nycNoon(date);
+    if (!nextDate) {
       return;
     }
     setFocusDate(nextDate);
@@ -1193,9 +1166,9 @@ export default function AdminCalendar() {
               onClick={() => openDayModal(day)}
               className="flex w-full items-center justify-between text-sm font-semibold text-gray-900 transition hover:text-gray-600"
             >
-              <span>{day.toLocaleDateString([], { weekday: 'short' })}</span>
+              <span>{formatInTimeZone(day, TIMEZONE, 'EEE')}</span>
               <span className="rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-700">
-                {day.getDate()}
+                {formatInTimeZone(day, TIMEZONE, 'd')}
               </span>
             </button>
             {entries.length ? (
@@ -1224,7 +1197,7 @@ export default function AdminCalendar() {
   );
 
   const renderMonthView = () => {
-    const activeMonth = focusDate.getMonth();
+    const activeMonth = formatInTimeZone(focusDate, TIMEZONE, 'yyyy-MM');
     const selectedDateKey = formatNycDateKey(focusDate);
     const selectedEntries = selectedDateKey ? appointmentsByDate.get(selectedDateKey) || [] : [];
     const weekdayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1293,7 +1266,7 @@ export default function AdminCalendar() {
             {monthDays.map((day, index) => {
               const dateKey = formatNycDateKey(day);
               const entries = dateKey ? appointmentsByDate.get(dateKey) || [] : [];
-              const isCurrentMonth = day.getMonth() === activeMonth;
+              const isCurrentMonth = dateKey?.startsWith(activeMonth);
               const isToday = dateKey === todayKey;
               const isSelected = dateKey === selectedDateKey;
               return (
@@ -1312,7 +1285,7 @@ export default function AdminCalendar() {
                   aria-label={`View ${formatInTimeZone(day, TIMEZONE, 'MMMM d')}`}
                 >
                   <span className="relative flex h-full w-full items-center justify-center">
-                    {day.getDate()}
+                    {formatInTimeZone(day, TIMEZONE, 'd')}
                     {entries.length ? (
                       <span className="absolute -bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-gray-900" />
                     ) : null}
@@ -1367,7 +1340,7 @@ export default function AdminCalendar() {
     }
 
     const scheduledDate = selectedAppointment.scheduled_start
-      ? new Date(selectedAppointment.scheduled_start)
+      ? parseStudioDate(selectedAppointment.scheduled_start)
       : null;
     const scheduledLabel = scheduledDate
       ? formatInTimeZone(scheduledDate, TIMEZONE, 'PPP p')
@@ -1579,7 +1552,7 @@ export default function AdminCalendar() {
           <input
             id={NEW_APPOINTMENT_FIELD_IDS.scheduledStart}
             type="datetime-local"
-            step="3600"
+            step={BOOKING_STEP_MINUTES * 60}
             value={newAppointmentDraft.scheduled_start}
             onChange={(event) => handleCreateDraftChange('scheduled_start', event.target.value)}
             className="w-full rounded-2xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-gray-900 focus:outline-none focus:ring-0"
@@ -1596,7 +1569,7 @@ export default function AdminCalendar() {
             id={NEW_APPOINTMENT_FIELD_IDS.duration}
             type="number"
             min="60"
-            step="60"
+            step={BOOKING_STEP_MINUTES}
             value={newAppointmentDraft.duration_minutes}
             onChange={(event) => handleCreateDraftChange('duration_minutes', event.target.value)}
             className="w-full rounded-2xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-gray-900 focus:outline-none focus:ring-0"
@@ -1770,10 +1743,14 @@ export default function AdminCalendar() {
                         </thead>
                         <tbody className="divide-y divide-gray-200">
                           {filteredAppointments.map((appointment) => {
-                            const draft = appointmentDrafts[appointment.id] || buildDraftFromAppointment(appointment);
-                            const scheduledDate = appointment.scheduled_start ? new Date(appointment.scheduled_start) : null;
+                            const draft =
+                              appointmentDrafts[appointment.id] ||
+                              buildDraftFromAppointment(appointment);
+                            const scheduledDate = parseStudioDate(
+                              appointment.scheduled_start
+                            );
                             const formattedDate = scheduledDate
-                              ? scheduledDate.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+                              ? formatInTimeZone(scheduledDate, TIMEZONE, 'PP, p')
                               : 'Awaiting schedule';
                             const clientName = appointment.client?.display_name || appointment.guest_name || 'Guest client';
                             const contact =
@@ -1784,8 +1761,10 @@ export default function AdminCalendar() {
                               appointment.assigned_admin?.display_name ||
                               appointment.assigned_admin?.email ||
                               'Unassigned';
-                            const scheduledDateKey = scheduledDate ? scheduledDate.toISOString().slice(0, 10) : null;
-                            const isDayOff = scheduledDateKey ? closureDaysSet.has(scheduledDateKey) : false;
+                            const scheduledDateKey = formatNycDateKey(scheduledDate);
+                            const isDayOff = scheduledDateKey
+                              ? closureDaysSet.has(scheduledDateKey)
+                              : false;
                             const baseId = `appointment-${appointment.id}`;
                             const statusId = `${baseId}-status`;
                             const startId = `${baseId}-start`;
@@ -1897,7 +1876,7 @@ export default function AdminCalendar() {
                                           <input
                                             id={startId}
                                             type="datetime-local"
-                                            step="3600"
+                                            step={BOOKING_STEP_MINUTES * 60}
                                             value={draft.scheduled_start ?? ''}
                                             onChange={(event) =>
                                               handleAppointmentDraftChange(appointment.id, 'scheduled_start', event.target.value)
@@ -1916,7 +1895,7 @@ export default function AdminCalendar() {
                                             id={durationId}
                                             type="number"
                                             min="60"
-                                            step="60"
+                                            step={BOOKING_STEP_MINUTES}
                                             value={draft.duration_minutes ?? ''}
                                             onChange={(event) =>
                                               handleAppointmentDraftChange(appointment.id, 'duration_minutes', event.target.value)
@@ -1969,10 +1948,12 @@ export default function AdminCalendar() {
                                         <p className="text-xs text-gray-500">
                                           Last update{' '}
                                           {appointment.updated_at
-                                            ? new Date(appointment.updated_at).toLocaleString([], {
-                                              dateStyle: 'medium',
-                                              timeStyle: 'short'
-                                            })
+                                            ? parseUtcDate(
+                                                appointment.updated_at
+                                              ).toLocaleString([], {
+                                                dateStyle: 'medium',
+                                                timeStyle: 'short',
+                                              })
                                             : 'n/a'}
                                         </p>
                                         <div className="flex items-center gap-2">
@@ -2096,9 +2077,21 @@ export default function AdminCalendar() {
                 ))}
               </div>
               <div className="flex items-center gap-2">
-                <ActionIconButton icon={IconChevronLeft} label="Previous" onClick={() => handleChangeFocus(-1)} />
-                <ActionIconButton icon={IconChevronRight} label="Next" onClick={() => handleChangeFocus(1)} />
-                <Button type="button" variant="ghost" onClick={() => setFocusDate(new Date())}>
+                <ActionIconButton
+                  icon={IconChevronLeft}
+                  label="Previous"
+                  onClick={() => handleChangeFocus(-1)}
+                />
+                <ActionIconButton
+                  icon={IconChevronRight}
+                  label="Next"
+                  onClick={() => handleChangeFocus(1)}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setFocusDate(nycNoon(new Date()))}
+                >
                   Today
                 </Button>
               </div>
@@ -2433,10 +2426,7 @@ export default function AdminCalendar() {
           <p>
             Status set to <strong>{confirmation.payload.status}</strong>.{' '}
             {confirmation.payload.scheduled_start
-              ? `Scheduled start: ${new Date(confirmation.payload.scheduled_start).toLocaleString([], {
-                dateStyle: 'medium',
-                timeStyle: 'short'
-              })}.`
+              ? `Scheduled start: ${formatInTimeZone(confirmation.payload.scheduled_start, TIMEZONE, 'PP, p')}.`
               : 'No start date provided.'}
           </p>
         ) : null}

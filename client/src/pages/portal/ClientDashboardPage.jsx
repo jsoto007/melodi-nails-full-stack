@@ -11,7 +11,7 @@ import { getLocalizedServiceName, useClientPortal } from '../../contexts/ClientP
 import { useLanguage } from '../../contexts/LanguageContext.jsx';
 import { getAppointmentTypeLabel } from '../../lib/appointments.js';
 import { formatStatusLabel, getStatusBadgeClasses } from '../../lib/statusStyles.js';
-import { parseUtcDate } from '../../lib/studioTime.js';
+import { parseStudioDate, parseUtcDate } from '../../lib/studioTime.js';
 
 const PAST_STATUSES = new Set(['cancelled', 'cancelled_by_client', 'declined', 'completed', 'no_show']);
 const SHORT_DATE = { month: 'short', day: 'numeric' };
@@ -40,15 +40,21 @@ export default function ClientDashboardPage() {
         if (isPast) {
           return false;
         }
-        const start = appointment.scheduled_start ? new Date(appointment.scheduled_start).getTime() : null;
+        const start = appointment.scheduled_start
+          ? parseStudioDate(appointment.scheduled_start).getTime()
+          : null;
         if (start && start < now) {
           return false;
         }
         return true;
       })
       .sort((a, b) => {
-        const aTime = a.scheduled_start ? new Date(a.scheduled_start).getTime() : Infinity;
-        const bTime = b.scheduled_start ? new Date(b.scheduled_start).getTime() : Infinity;
+        const aTime = a.scheduled_start
+          ? parseStudioDate(a.scheduled_start).getTime()
+          : Infinity;
+        const bTime = b.scheduled_start
+          ? parseStudioDate(b.scheduled_start).getTime()
+          : Infinity;
         return aTime - bTime;
       });
   }, [appointments]);
@@ -222,8 +228,12 @@ export default function ClientDashboardPage() {
       <Card>
         <div className="grid gap-6 md:grid-cols-[1fr_280px] md:items-center">
           <div className="space-y-3">
-            <p className="text-[0.6rem] uppercase tracking-[0.4em] text-gray-500">{welcomeText}</p>
-            <h1 className="text-2xl font-semibold text-gray-900">{t('portal.dashboard.headline')}</h1>
+            <p className="text-[0.6rem] uppercase tracking-[0.4em] text-gray-500">
+              {welcomeText}
+            </p>
+            <h2 className="text-2xl font-semibold text-gray-900">
+              {t('portal.dashboard.headline')}
+            </h2>
           </div>
           <div className="rounded-2xl border border-dashed border-gray-300 bg-gray-50/80 p-4 text-sm text-gray-700">
             {nextAppointment ? (

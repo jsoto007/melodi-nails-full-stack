@@ -119,6 +119,7 @@ export default {
         save: 'Save profile',
         saved: 'Profile updated.',
         failure: 'Unable to save your profile right now.',
+        emailInUse: 'Another account already uses that email.',
       },
       security: {
         title: 'Security',
@@ -337,6 +338,7 @@ export default {
         save: 'Guardar perfil',
         saved: 'Perfil actualizado.',
         failure: 'No pudimos guardar tu perfil en este momento.',
+        emailInUse: 'Otra cuenta ya usa ese correo.',
       },
       security: {
         title: 'Seguridad',

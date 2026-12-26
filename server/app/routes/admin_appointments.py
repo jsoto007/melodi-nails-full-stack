@@ -1,5 +1,7 @@
 """Admin appointments and their assets."""
 
+from datetime import date, datetime, time, timedelta
+
 import stripe
 from flask import current_app, g, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
@@ -31,6 +33,10 @@ from .scheduling import (
     parse_iso_datetime,
 )
 from .serializers import _serialize_asset_file_url, serialize_admin, serialize_appointment
+
+
+# A month view shows six weeks.
+MAX_CALENDAR_DAYS = 62
 
 
 def _lapsed_checkout_problem(start, duration_minutes):
@@ -70,7 +76,7 @@ def admin_create_appointment():
     if scheduled_start_raw and not scheduled_start:
         return jsonify({"error": "Invalid scheduled_start; use ISO 8601."}), 400
     if scheduled_start and (scheduled_start.minute % DEFAULT_SLOT_INTERVAL_MINUTES != 0 or scheduled_start.second or scheduled_start.microsecond):
-        return jsonify({"error": "Start time must align with the hour."}), 400
+        return jsonify({"error": "Start time must use 5-minute steps."}), 400
 
     start_minimum_duration = MINIMUM_APPOINTMENT_DURATION_MINUTES
     start_day_label = None
@@ -126,7 +132,7 @@ def admin_create_appointment():
                 400,
             )
         if duration_minutes % DEFAULT_SLOT_INTERVAL_MINUTES != 0:
-            return jsonify({"error": "Duration must use whole-hour increments."}), 400
+            return jsonify({"error": "Duration must use 5-minute steps."}), 400
 
     if scheduled_start and duration_minutes:
         _lock_booking_day(scheduled_start.date())
@@ -264,39 +270,59 @@ def admin_delete_appointment(appointment_id):
 @admin_required
 def admin_list_appointments():
     status = request.args.get("status", type=str)
+    client_id = request.args.get("client_id", type=int)
+    include_assets = request.args.get("include_assets") == "1"
     page, per_page = _parse_pagination(default_per_page=25)
 
     query = TattooAppointment.query
     if status:
         query = query.filter(TattooAppointment.status == status)
+    if client_id is not None:
+        query = query.filter(TattooAppointment.client_id == client_id)
 
-    # Avoid an expensive full COUNT(*) for admin calendar loads in dev/prod.
-    # Fetch one extra row to determine whether a next page exists.
-    appointments_plus_one = (
+    if "from" in request.args or "to" in request.args:
+        # The calendar asks for the days on screen and must get every one of their
+        # appointments, so this answer is not paged.
+        try:
+            first_day = date.fromisoformat(request.args.get("from", ""))
+            last_day = date.fromisoformat(request.args.get("to", ""))
+        except ValueError:
+            return jsonify({"error": "from and to must be dates (YYYY-MM-DD)."}), 400
+        if not 0 <= (last_day - first_day).days <= MAX_CALENDAR_DAYS:
+            return jsonify({"error": f"Ask for at most {MAX_CALENDAR_DAYS} days."}), 400
+        found = (
+            query.options(joinedload(TattooAppointment.client), joinedload(TattooAppointment.assigned_admin))
+            .filter(
+                TattooAppointment.scheduled_start >= datetime.combine(first_day, time.min),
+                TattooAppointment.scheduled_start < datetime.combine(last_day + timedelta(days=1), time.min),
+            )
+            .order_by(TattooAppointment.scheduled_start)
+            .all()
+        )
+        return jsonify(
+            {"items": [serialize_appointment(entry, include_assets=include_assets, for_admin=True) for entry in found]}
+        )
+
+    total = query.count()
+    appointments = (
         query.options(
             joinedload(TattooAppointment.client),
             joinedload(TattooAppointment.assigned_admin),
         )
         .order_by(TattooAppointment.created_at.desc())
         .offset((page - 1) * per_page)
-        .limit(per_page + 1)
+        .limit(per_page)
         .all()
     )
-    has_next = len(appointments_plus_one) > per_page
-    appointments = appointments_plus_one[:per_page]
-
-    known_total = (page - 1) * per_page + len(appointments) + (1 if has_next else 0)
-    total_pages = page + (1 if has_next else 0)
-
 
     return jsonify(
         {
-            "items": [serialize_appointment(appointment, include_assets=False, for_admin=True) for appointment in appointments],
+            "items": [serialize_appointment(appointment, include_assets=include_assets, for_admin=True) for appointment in appointments],
             "meta": {
                 "page": page,
                 "per_page": per_page,
-                "total": known_total,
-                "pages": total_pages,
+                "total": total,
+                "pages": max(1, -(-total // per_page)),
             },
         }
     )
@@ -356,7 +382,7 @@ def admin_update_appointment(appointment_id):
             if not parsed:
                 return jsonify({"error": "Invalid datetime format (use ISO 8601)."}), 400
             if parsed.minute % DEFAULT_SLOT_INTERVAL_MINUTES != 0 or parsed.second or parsed.microsecond:
-                return jsonify({"error": "Start time must align with the hour."}), 400
+                return jsonify({"error": "Start time must use 5-minute steps."}), 400
             new_start = parsed
         else:
             new_start = None
@@ -393,7 +419,7 @@ def admin_update_appointment(appointment_id):
                     }
                 ), 400
             if new_duration % DEFAULT_SLOT_INTERVAL_MINUTES != 0:
-                return jsonify({"error": "Duration must use whole-hour increments."}), 400
+                return jsonify({"error": "Duration must use 5-minute steps."}), 400
 
     if "assigned_admin_id" in payload:
         admin_id = payload.get("assigned_admin_id")

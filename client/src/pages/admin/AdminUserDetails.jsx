@@ -3,29 +3,25 @@ import { useNavigate, useParams } from 'react-router-dom';
 import Button from '../../components/Button.jsx';
 import Card from '../../components/Card.jsx';
 import SectionTitle from '../../components/SectionTitle.jsx';
-import { resolveApiUrl } from '../../lib/api.js';
+import { apiGet, resolveApiUrl } from '../../lib/api.js';
 import { useAdminDashboard } from './AdminDashboardContext.jsx';
+import { STUDIO_TIME_ZONE } from '../../i18n/index.js';
+import { parseStudioDate, parseUtcDate } from '../../lib/studioTime.js';
+
+// Appointment times arrive on the studio's clock; every other timestamp is UTC.
+function formatSchedule(value) {
+  return (
+    parseStudioDate(value)?.toLocaleString([], { timeZone: STUDIO_TIME_ZONE }) ??
+    'Not scheduled'
+  );
+}
 
 function formatDateTime(value, fallback = 'Not recorded') {
-  if (!value) {
-    return fallback;
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return fallback;
-  }
-  return date.toLocaleString();
+  return parseUtcDate(value)?.toLocaleString() ?? fallback;
 }
 
 function formatDate(value, fallback = 'Not recorded') {
-  if (!value) {
-    return fallback;
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return fallback;
-  }
-  return date.toLocaleDateString();
+  return parseUtcDate(value)?.toLocaleDateString() ?? fallback;
 }
 
 function normaliseAssetKind(kind) {
@@ -41,8 +37,8 @@ export default function AdminUserDetails() {
   const numericUserId = Number(userId);
 
   const {
-    state: { users, recentUsers, appointments, availableRoles },
-    actions: { refreshUsers, refreshAppointments, updateUserRole }
+    state: { users, recentUsers, availableRoles },
+    actions: { refreshUsers, updateUserRole },
   } = useAdminDashboard();
 
   const [userProfile, setUserProfile] = useState(null);
@@ -119,11 +115,26 @@ export default function AdminUserDetails() {
     }
   }, [numericUserId, findUserInStore]);
 
+  // Asked for by client: the shared list holds only recent bookings, without files.
+  const [userAppointments, setUserAppointments] = useState([]);
   useEffect(() => {
-    if (!Array.isArray(appointments) || appointments.length === 0) {
-      refreshAppointments().catch(() => {});
+    let cancelled = false;
+    setUserAppointments([]);
+    if (numericUserId) {
+      apiGet(
+        `/api/admin/appointments?client_id=${numericUserId}&include_assets=1&per_page=100`
+      )
+        .then(({ items }) => {
+          if (!cancelled) setUserAppointments(items);
+        })
+        .catch(() => {
+          if (!cancelled) setUserError('Unable to load appointments.');
+        });
     }
-  }, [appointments, refreshAppointments]);
+    return () => {
+      cancelled = true;
+    };
+  }, [numericUserId]);
 
   const roleOptions = useMemo(() => {
     const base = Array.isArray(availableRoles) ? availableRoles : [];
@@ -133,13 +144,6 @@ export default function AdminUserDetails() {
     }
     return Array.from(unique);
   }, [availableRoles, userProfile?.role]);
-
-  const userAppointments = useMemo(() => {
-    if (!numericUserId || !Array.isArray(appointments)) {
-      return [];
-    }
-    return appointments.filter((appointment) => appointment?.client?.id === numericUserId);
-  }, [appointments, numericUserId]);
 
   const userAssets = useMemo(() => {
     const files = [];
@@ -164,11 +168,7 @@ export default function AdminUserDetails() {
     if (!appointment?.scheduled_start) {
       return false;
     }
-    const start = new Date(appointment.scheduled_start);
-    if (Number.isNaN(start.getTime())) {
-      return false;
-    }
-    return start.getTime() > Date.now();
+    return parseStudioDate(appointment.scheduled_start) > new Date();
   }).length;
 
   const handleBackToSettings = () => {
@@ -357,7 +357,7 @@ export default function AdminUserDetails() {
                     <div>
                       <dt className="uppercase tracking-[0.2em]">Scheduled</dt>
                       <dd className="text-gray-700">
-                        {formatDateTime(appointment.scheduled_start, 'Not scheduled')}
+                        {formatSchedule(appointment.scheduled_start)}
                       </dd>
                     </div>
                     <div>

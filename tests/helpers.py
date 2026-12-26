@@ -1,8 +1,9 @@
 """Shared pieces for the API tests."""
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from app.config import db
-from app.models import AdminAccount, ClientAccount, SessionOption
+from app.models import AdminAccount, ClientAccount, SessionOption, TattooAppointment
 
 CSRF = {"X-CSRF-Token": "csrf-token"}
 
@@ -56,3 +57,13 @@ def open_day(hour=11, days=2):
     while day.weekday() == 6:
         day += timedelta(days=1)
     return day.replace(hour=hour, minute=0, second=0, microsecond=0)
+
+
+def make_appointment(start, **values):
+    appointment = TattooAppointment(**{
+        "reference_code": f"REF-{uuid4().hex[:8]}", "status": "confirmed", "guest_name": "Guest",
+        "guest_email": "guest@example.com", "duration_minutes": 60, "scheduled_start": start, **values,
+    })
+    db.session.add(appointment)
+    db.session.commit()
+    return appointment

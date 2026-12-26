@@ -191,7 +191,8 @@ def serialize_appointment(appointment, *, include_assets=True, for_admin=False):
             else calculate_session_price_cents(pricing_duration_minutes)
         )
     )
-    assets = []
+    # None, not []: the caller did not ask, which is different from there being none.
+    assets = None
     if include_assets:
         assets = [
             {

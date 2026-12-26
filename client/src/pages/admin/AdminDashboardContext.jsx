@@ -22,6 +22,14 @@ const AdminDashboardContext = createContext(null);
 const NOTICE_DEFAULT_DURATION = 6000;
 const DEFAULT_CACHE_TTL = 5 * 60_000;
 
+// Newer entries win; new ones go first, as the server lists them.
+function mergeById(current, incoming) {
+  const fresh = new Set(incoming.map((entry) => entry.id));
+  return [...incoming, ...current.filter((entry) => !fresh.has(entry.id))].sort((a, b) =>
+    (b.created_at || '').localeCompare(a.created_at || '')
+  );
+}
+
 export function getAdminResourcesForPath(path) {
   const resources = new Set(['dashboard']);
   if (!path) {
@@ -239,6 +247,20 @@ export function AdminDashboardProvider({ children }) {
     return response;
   }, [markFetched]);
 
+  const loadAppointmentsBetween = useCallback(async (from, to) => {
+    const { items } = await apiGet(`/api/admin/appointments?from=${from}&to=${to}`);
+    const inRange = (entry) =>
+      entry.scheduled_start?.slice(0, 10) >= from &&
+      entry.scheduled_start?.slice(0, 10) <= to;
+    // The server's answer is complete for these days, so anything else there is gone.
+    setAppointments((prev) =>
+      mergeById(
+        prev.filter((entry) => !inRange(entry) || entry.optimistic),
+        items
+      )
+    );
+  }, []);
+
   const refreshAppointments = useCallback(
     async ({ page = 1, perPage = appointmentsPagination.per_page, append = false } = {}) => {
       const isInitialLoad = !append && appointmentsLengthRef.current === 0;
@@ -261,7 +283,8 @@ export function AdminDashboardProvider({ children }) {
           Array.isArray(response) ? response : response?.items ?? response?.appointments
         );
         const meta = !Array.isArray(response) && response?.meta ? response.meta : null;
-        setAppointments((prev) => (append && page > 1 ? [...prev, ...items] : items));
+        // Merged, not replaced: the calendar may have loaded older bookings by date.
+        setAppointments((prev) => mergeById(prev, items));
         setAppointmentsPagination({
           page: meta?.page ?? page,
           per_page: meta?.per_page ?? perPage,
@@ -848,79 +871,26 @@ export function AdminDashboardProvider({ children }) {
 
   const createAppointmentAsset = useCallback(
     async (appointmentId, payload) => {
-      const tempId = `temp-asset-${Date.now()}`;
-      const optimisticAsset = {
-        id: tempId,
-        kind: payload.kind,
-        file_url: payload.file_url,
-        note_text: payload.note_text,
-        is_visible_to_client: payload.is_visible_to_client,
-        created_at: new Date().toISOString(),
-        uploaded_by_admin: payload.uploaded_by_admin_id ? currentAdmin : null,
-        uploaded_by_client: null,
-        optimistic: true
-      };
-      setAppointments((prev) =>
-        prev.map((appointment) => {
-          if (appointment.id !== appointmentId) {
-            return appointment;
-          }
-          const assets = Array.isArray(appointment.assets) ? [optimisticAsset, ...appointment.assets] : [optimisticAsset];
-          return { ...appointment, assets };
-        })
-      );
-      markFetched('appointments');
       try {
-        const asset = await apiPost(`/api/admin/appointments/${appointmentId}/assets`, payload);
-        setAppointments((prev) =>
-          prev.map((appointment) => {
-            if (appointment.id !== appointmentId) {
-              return appointment;
-            }
-            const assets = Array.isArray(appointment.assets)
-              ? appointment.assets.map((entry) => (entry.id === tempId ? asset : entry))
-              : [asset];
-            return { ...appointment, assets };
-          })
+        const asset = await apiPost(
+          `/api/admin/appointments/${appointmentId}/assets`,
+          payload
         );
         showNotice({ tone: 'success', message: 'Asset attached to appointment.' });
-        refreshAppointments().catch(() => {});
         return asset;
       } catch (err) {
-        setAppointments((prev) =>
-          prev.map((appointment) => {
-            if (appointment.id !== appointmentId) {
-              return appointment;
-            }
-            const assets = Array.isArray(appointment.assets)
-              ? appointment.assets.filter((entry) => entry.id !== tempId)
-              : [];
-            return { ...appointment, assets };
-          })
-        );
-        showNotice({ tone: 'error', message: getErrorMessage(err, 'Unable to add asset.') });
+        showNotice({
+          tone: 'error',
+          message: getErrorMessage(err, 'Unable to add asset.'),
+        });
         throw err;
       }
     },
-    [currentAdmin, showNotice, refreshAppointments, markFetched]
+    [showNotice]
   );
 
   const toggleAppointmentAssetVisibility = useCallback(
     async (appointmentId, assetId, isVisible) => {
-      const previousAppointments = appointments;
-      setAppointments((prev) =>
-        prev.map((appointment) => {
-          if (appointment.id !== appointmentId) {
-            return appointment;
-          }
-          const assets = Array.isArray(appointment.assets)
-            ? appointment.assets.map((asset) =>
-                asset.id === assetId ? { ...asset, is_visible_to_client: isVisible } : asset
-              )
-            : [];
-          return { ...appointment, assets };
-        })
-      );
       try {
         await apiPatch(`/api/admin/appointments/${appointmentId}/assets/${assetId}`, {
           is_visible_to_client: isVisible
@@ -929,14 +899,15 @@ export function AdminDashboardProvider({ children }) {
           tone: 'success',
           message: `Asset ${isVisible ? 'shared with client' : 'hidden from client'}.`
         });
-        markFetched('appointments');
       } catch (err) {
-        setAppointments(previousAppointments);
-        showNotice({ tone: 'error', message: getErrorMessage(err, 'Unable to update asset visibility.') });
+        showNotice({
+          tone: 'error',
+          message: getErrorMessage(err, 'Unable to update asset visibility.'),
+        });
         throw err;
       }
     },
-    [appointments, showNotice, markFetched]
+    [showNotice]
   );
 
   const updateSchedule = useCallback(
@@ -1045,6 +1016,7 @@ export function AdminDashboardProvider({ children }) {
         refreshUsers,
         refreshCategories,
         refreshAppointments,
+        loadAppointmentsBetween,
         refreshGalleryItems,
         refreshSchedule,
         refreshHourlyRate,

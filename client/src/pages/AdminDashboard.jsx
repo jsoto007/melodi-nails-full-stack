@@ -42,7 +42,25 @@ function AdminDashboardContent() {
 
   return (
     <main className="bg-gray-50 py-16 text-gray-900">
-      <FadeIn as="div" className="mx-auto max-w-6xl space-y-8 px-4 sm:px-6" childClassName="w-full">
+      {/* Above dialogs and in view however far down the page the admin has scrolled. */}
+      {notices.length ? (
+        <div className="fixed inset-x-4 top-4 z-[60] space-y-3 sm:left-auto sm:right-6 sm:w-96">
+          {notices.map((notice) => (
+            <NoticeBanner
+              key={notice.id}
+              tone={notice.tone}
+              message={notice.message}
+              autoHideAfter={notice.autoHideAfter}
+              onDismiss={() => dismissNotice(notice.id)}
+            />
+          ))}
+        </div>
+      ) : null}
+      <FadeIn
+        as="div"
+        className="mx-auto max-w-6xl space-y-8 px-4 sm:px-6"
+        childClassName="w-full"
+      >
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-col items-start gap-3 sm:items-end">
             <p className="text-xs uppercase tracking-[0.3em] text-gray-500">
@@ -51,19 +69,6 @@ function AdminDashboardContent() {
           </div>
         </div>
 
-        {notices.length ? (
-          <div className="space-y-3">
-            {notices.map((notice) => (
-              <NoticeBanner
-                key={notice.id}
-                tone={notice.tone}
-                message={notice.message}
-                autoHideAfter={notice.autoHideAfter}
-                onDismiss={() => dismissNotice(notice.id)}
-              />
-            ))}
-          </div>
-        ) : null}
         {error ? (
           <div className="rounded-2xl border border-red-500 bg-red-50 px-4 py-3 text-sm text-red-700">
             {error}

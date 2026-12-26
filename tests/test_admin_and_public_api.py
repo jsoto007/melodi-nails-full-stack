@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timedelta
 
 import pytest
-from helpers import Api, make_admin, make_client, make_service, open_day
+from helpers import Api, make_admin, make_appointment, make_client, make_service, open_day
 
 from app.config import db
 from app.models import (
@@ -232,3 +232,26 @@ def test_booking_emails_name_the_service_and_reach_both_sides(api_app, outbox, m
     assert len(outbox) == 2
     for message in outbox:
         assert "Manicure" in message["html"] and "<b>Almond" not in message["html"]
+
+
+def test_calendar_gets_every_appointment_in_its_days(studio):
+    start = datetime(2027, 3, 31, 16, 0)
+    ana = make_client()
+    old = make_appointment(start, client_id=ana.id, created_at=datetime(2026, 1, 1))
+    db.session.add(AppointmentAsset(appointment_id=old.id, kind="note", note_text="Almond"))
+    for number in range(30):  # more than one page, all booked after the old one
+        make_appointment(datetime(2027, 5, 1, 10) + timedelta(days=number))
+
+    def listed(query):
+        return studio.get(f"/api/admin/appointments?{query}").get_json()
+
+    first_page = listed("")
+    assert old.id not in [row["id"] for row in first_page["items"]]
+    assert (first_page["meta"]["total"], first_page["meta"]["pages"]) == (31, 2)
+    # Both ends count, and None means the files were not asked for.
+    assert [(row["id"], row["assets"]) for row in listed("from=2027-03-01&to=2027-03-31")["items"]] == [(old.id, None)]
+    assert listed("from=2027-04-01&to=2027-04-30")["items"] == []
+    assert len(listed("from=2027-05-01&to=2027-05-30")["items"]) == 30
+    assert [row["assets"][0]["note_text"] for row in listed(f"client_id={ana.id}&include_assets=1")["items"]] == ["Almond"]
+    for bad in ("from=2027-03-01", "from=x&to=y", "from=2027-03-02&to=2027-03-01", "from=2026-01-01&to=2027-01-01"):
+        assert studio.get(f"/api/admin/appointments?{bad}").status_code == 400

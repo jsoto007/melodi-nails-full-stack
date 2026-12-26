@@ -10,6 +10,7 @@ import { getLocalizedServiceName, useClientPortal } from '../../contexts/ClientP
 import { useLanguage } from '../../contexts/LanguageContext.jsx';
 import { getAppointmentTypeLabel } from '../../lib/appointments.js';
 import { formatStatusLabel, getStatusBadgeClasses } from '../../lib/statusStyles.js';
+import { parseStudioDate } from '../../lib/studioTime.js';
 
 const PAST_STATUSES = new Set(['cancelled', 'cancelled_by_client', 'declined', 'completed', 'no_show']);
 
@@ -34,15 +35,21 @@ export default function ClientAppointmentsPage() {
         if (isPast) {
           return false;
         }
-        const start = appointment.scheduled_start ? new Date(appointment.scheduled_start).getTime() : null;
+        const start = appointment.scheduled_start
+          ? parseStudioDate(appointment.scheduled_start).getTime()
+          : null;
         if (start && start < now) {
           return false;
         }
         return true;
       })
       .sort((a, b) => {
-        const aTime = a.scheduled_start ? new Date(a.scheduled_start).getTime() : Infinity;
-        const bTime = b.scheduled_start ? new Date(b.scheduled_start).getTime() : Infinity;
+        const aTime = a.scheduled_start
+          ? parseStudioDate(a.scheduled_start).getTime()
+          : Infinity;
+        const bTime = b.scheduled_start
+          ? parseStudioDate(b.scheduled_start).getTime()
+          : Infinity;
         return aTime - bTime;
       });
   }, [appointments]);
@@ -52,7 +59,9 @@ export default function ClientAppointmentsPage() {
     return [...(appointments || [])]
       .filter((appointment) => {
         const isPastStatus = PAST_STATUSES.has(appointment.status);
-        const start = appointment.scheduled_start ? new Date(appointment.scheduled_start).getTime() : null;
+        const start = appointment.scheduled_start
+          ? parseStudioDate(appointment.scheduled_start).getTime()
+          : null;
         if (isPastStatus) {
           return true;
         }
@@ -62,8 +71,12 @@ export default function ClientAppointmentsPage() {
         return false;
       })
       .sort((a, b) => {
-        const aTime = a.scheduled_start ? new Date(a.scheduled_start).getTime() : 0;
-        const bTime = b.scheduled_start ? new Date(b.scheduled_start).getTime() : 0;
+        const aTime = a.scheduled_start
+          ? parseStudioDate(a.scheduled_start).getTime()
+          : 0;
+        const bTime = b.scheduled_start
+          ? parseStudioDate(b.scheduled_start).getTime()
+          : 0;
         return bTime - aTime;
       });
   }, [appointments]);
