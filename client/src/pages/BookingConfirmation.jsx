@@ -10,6 +10,7 @@ import { localizedServiceField } from '../lib/localizedService.js';
 import { formatStatusLabel, getStatusBadgeClasses } from '../lib/statusStyles.js';
 import { apiGet, apiPost } from '../lib/api.js';
 import { sanitizeAppointmentForConfirmation } from '../lib/appointments.js';
+import { parseStudioDate } from '../lib/studioTime.js';
 
 const BOOKING_RECEIPT_KEY = 'melodi-nails:last-booking';
 const LOCATION_LINE = '1205 College Ave, Bronx, NY 10456';
@@ -166,6 +167,11 @@ export default function BookingConfirmation() {
           if (!isActive) {
             return;
           }
+          // The customer has paid: a busy server or dropped connection deserves another try.
+          if ((!error.status || error.status === 503) && attempt < 6) {
+            retryTimer = window.setTimeout(() => verifyPayment(attempt + 1), 2000);
+            return;
+          }
           const fallbackAppointment = error.body?.appointment ?? null;
           if (fallbackAppointment) {
             setRemoteAppointment(fallbackAppointment);
@@ -231,7 +237,7 @@ export default function BookingConfirmation() {
   }, [locationAppointment]);
 
   const bookingDetails = remoteAppointment || appointment;
-  const scheduledStart = bookingDetails?.scheduled_start ? new Date(bookingDetails.scheduled_start) : null;
+  const scheduledStart = parseStudioDate(bookingDetails?.scheduled_start);
   const formattedDateLabel = scheduledStart
     ? formatDate(scheduledStart, { weekday: 'long', month: 'long', day: 'numeric' })
     : t('confirmation.fallbacks.pendingScheduling');

@@ -51,6 +51,8 @@ export default {
     errors: {
       requestFailed: 'Something went wrong (error {status}). Please try again.',
       network: 'We could not reach the server. Check your connection and try again.',
+      serviceUnavailable:
+        'Our booking system is temporarily unavailable. Please try again in a few minutes, or call or text us at (929) 342-8062.',
     },
     status: {
       awaiting_payment: 'Awaiting payment',
@@ -117,6 +119,8 @@ export default {
     errors: {
       requestFailed: 'Algo salió mal (error {status}). Inténtalo de nuevo.',
       network: 'No pudimos conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.',
+      serviceUnavailable:
+        'El sistema de reservas no está disponible por el momento. Inténtalo en unos minutos, o llámanos o escríbenos al (929) 342-8062.',
     },
     status: {
       awaiting_payment: 'Pago pendiente',

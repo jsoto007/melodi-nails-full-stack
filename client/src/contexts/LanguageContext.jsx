@@ -5,6 +5,7 @@ import {
   setCurrentLanguage,
   translate,
 } from '../i18n/index.js';
+import { parseStudioDate as toDate } from '../lib/studioTime.js';
 
 const LANGUAGE_STORAGE_KEY = 'melodi-nails:language';
 
@@ -27,12 +28,6 @@ function detectInitialLanguage() {
 
   const browserLanguage = String(window.navigator.language || '').toLowerCase();
   return browserLanguage.startsWith('es') ? 'es' : 'en';
-}
-
-function toDate(value) {
-  if (value == null || value === '') return null;
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 // Locale-aware formatters. Dates and times always render in the studio's time

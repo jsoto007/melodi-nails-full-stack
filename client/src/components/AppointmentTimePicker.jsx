@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../contexts/LanguageContext.jsx';
 import { STUDIO_TIME_ZONE } from '../i18n/index.js';
+import { parseStudioDate, studioToday } from '../lib/studioTime.js';
 
 const QUICK_DAY_COUNT = 14;
 
@@ -19,7 +20,7 @@ const STUDIO_HOUR_FORMATTER = new Intl.DateTimeFormat('en-US', {
 // Hour of a slot in the studio's time zone, so a slot shown as "5:00 PM" (ET)
 // is grouped under evening even for a visitor whose browser is elsewhere.
 function studioHour(value) {
-  return Number(STUDIO_HOUR_FORMATTER.format(new Date(value))) % 24;
+  return Number(STUDIO_HOUR_FORMATTER.format(parseStudioDate(value))) % 24;
 }
 
 // A YYYY-MM-DD key as noon UTC: formatting it in the studio zone always lands
@@ -29,8 +30,7 @@ function dateKeyToDisplayDate(value) {
   return new Date(Date.UTC(year, month - 1, day, 12));
 }
 
-// Local calendar date (not UTC) so "today" doesn't roll over early in the evening.
-export function toDateInputValue(date) {
+function toDateInputValue(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
@@ -60,7 +60,7 @@ export default function AppointmentTimePicker({
   timeError,
 }) {
   const { t, formatDate, formatTime } = useLanguage();
-  const today = toDateInputValue(new Date());
+  const today = studioToday();
   const dayStripRef = useRef(null);
   const selectedDayRef = useRef(null);
 

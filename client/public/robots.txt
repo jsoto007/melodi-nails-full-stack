@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /portal
+Disallow: /dashboard
 
-Sitemap: https://melodi-nails.onrender.com/sitemap.xml
+Sitemap: https://melodinails.com/sitemap.xml

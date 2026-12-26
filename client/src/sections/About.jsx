@@ -3,7 +3,7 @@ import Badge from '../components/Badge.jsx';
 import Card from '../components/Card.jsx';
 import SectionTitle from '../components/SectionTitle.jsx';
 import { useLanguage } from '../contexts/LanguageContext.jsx';
-import artistPhoto from '../assets/melodi/melodiShowingNails.JPG';
+import artistPhoto from '../assets/melodi/web/melodiShowingNails.webp';
 
 export default function About() {
   const { t } = useLanguage();
