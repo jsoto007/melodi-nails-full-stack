@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import stripe
 from flask import current_app, request
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import joinedload
 
 from ..config import db
@@ -21,7 +21,7 @@ from ..models import (
     SessionOption,
     TattooAppointment,
 )
-from .base import _payment_currency
+from .base import _payment_currency, _stripe_payments_active
 from .catalog import (
     _session_options_label,
     _session_options_total_duration,
@@ -29,18 +29,22 @@ from .catalog import (
     calculate_session_price_cents,
     load_booking_fee_percent,
 )
-from .scheduling import _lock_booking_day, _paid_booking_conflicts
+from .scheduling import _held_draft_ids, _lock_booking_day, _paid_booking_conflicts, _unbooked_checkouts
 
 
 STRIPE_MINIMUM_CHARGE_CENTS = 50
-# A checkout reserves its time slot while the customer pays. The hold must outlive
-# the Stripe session, so nobody can pay for a slot that was already given away.
-# Stripe refuses sessions that expire in less than 30 minutes.
+# A checkout reserves its time slot for this long. Stripe refuses sessions that
+# expire in less than 30 minutes, so the customer can still pay after the hold ends,
+# until someone else takes the time: _close_lapsed_checkouts closes theirs first.
+CHECKOUT_HOLD_TTL = timedelta(minutes=10)
 CHECKOUT_SESSION_TTL = timedelta(minutes=31)
-CHECKOUT_HOLD_TTL = timedelta(minutes=35)
+# How long a lapsed checkout may turn out to be paid but not booked yet. Stripe
+# retries a failed webhook for up to three days.
+LAPSED_CHECKOUT_WINDOW = timedelta(days=3)
 # Bank debits finish the checkout at once but settle days later.
 PENDING_PAYMENT_HOLD_TTL = timedelta(days=7)
 CHECKOUT_UNAVAILABLE_MESSAGE = "Unable to start checkout right now. Please try again soon."
+SLOT_CHECK_FAILED_MESSAGE = "Unable to confirm this time is free right now. Please try again in a moment."
 
 
 class StripePaymentError(Exception):
@@ -514,19 +518,69 @@ def _release_checkouts(draft_ids: list[str]) -> str | None:
     )
     released = []
     for draft_id, stripe_session_id in drafts:
-        try:
-            _stripe_client().checkout.Session.expire(stripe_session_id)
-        except stripe.error.InvalidRequestError:
-            # Only an open session can be expired, so this one was paid or ran out.
-            if not _checkout_is_over(stripe_session_id):
-                return stripe_session_id
+        if not _close_checkout(stripe_session_id):
+            return stripe_session_id
         released.append(draft_id)
     if released:
-        BookingDraft.query.filter(BookingDraft.id.in_(released)).update(
-            {BookingDraft.expires_at: datetime.utcnow()}, synchronize_session=False
-        )
+        _mark_checkouts_closed(released)
         db.session.commit()
     return None
+
+
+def _close_checkout(stripe_session_id: str) -> bool:
+    """Make sure a checkout can no longer be paid. False when it already was."""
+    try:
+        _stripe_client().checkout.Session.expire(stripe_session_id)
+    except stripe.error.InvalidRequestError:
+        # Only an open session can be expired, so this one was paid or ran out.
+        return _checkout_is_over(stripe_session_id)
+    return True
+
+
+def _mark_checkouts_closed(draft_ids: list[str]) -> None:
+    """End the holds. A hold that ends when it began means Stripe confirmed nothing is owed."""
+    if draft_ids:
+        BookingDraft.query.filter(BookingDraft.id.in_(draft_ids)).update(
+            {BookingDraft.expires_at: BookingDraft.created_at}, synchronize_session=False
+        )
+
+
+def _close_lapsed_checkouts(start: datetime, duration_minutes: int) -> bool:
+    """Close checkouts whose hold on this time ran out but which could still be paid.
+
+    Call it under the day lock, right before giving the time to someone else, and
+    commit with the new booking. Returns False when one of them was paid after all:
+    the time is taken, and the caller's pending changes have been rolled back.
+    Raises when Stripe cannot say, because the time might then be sold twice.
+    """
+    if not _stripe_payments_active():
+        return True
+    now = datetime.utcnow()
+    end = start + timedelta(minutes=duration_minutes)
+    lapsed = _unbooked_checkouts(
+        start,
+        end,
+        BookingDraft.stripe_session_id.isnot(None),
+        BookingDraft.created_at > now - LAPSED_CHECKOUT_WINDOW,
+        BookingDraft.expires_at > BookingDraft.created_at,  # not closed already
+        # This browser's own hold never blocked it, so it can be open and current.
+        or_(BookingDraft.expires_at <= now, BookingDraft.id.in_(_held_draft_ids())),
+    )
+    closed = []
+    for draft_id, stripe_session_id, *_ in lapsed:
+        if _close_checkout(stripe_session_id):
+            closed.append(draft_id)
+            continue
+        db.session.rollback()
+        _mark_checkouts_closed(closed)
+        # Reserve it again until the webhook or the confirmation page books it.
+        BookingDraft.query.filter(BookingDraft.id == draft_id).update(
+            {BookingDraft.expires_at: now + PENDING_PAYMENT_HOLD_TTL}, synchronize_session=False
+        )
+        db.session.commit()
+        return False
+    _mark_checkouts_closed(closed)
+    return True
 
 
 def _same_customer_draft_ids(start: datetime, email: str, phone: str, first_name: str, last_name: str) -> list[str]:

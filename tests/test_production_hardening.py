@@ -322,14 +322,110 @@ def test_checkout_holds_the_slot_for_everyone_else(app, fake_stripe):
     assert blocked.status_code == 400
     assert blocked.get_json()["errors"][0]["field"] == "scheduled_start"
 
-    draft = BookingDraft.query.one()
-    # The hold must outlive the Stripe session, or a released slot could still be paid for.
-    assert draft.expires_at.timestamp() - datetime.utcnow().timestamp() > (
-        fake_stripe["created"][0]["expires_at"] - datetime.now().timestamp()
-    )
-    draft.expires_at = datetime.utcnow() - timedelta(seconds=1)
-    db.session.commit()
+    held_for = BookingDraft.query.one().expires_at - datetime.utcnow()
+    assert timedelta(minutes=9) < held_for <= timedelta(minutes=10)
+    _lapse_holds()
+    assert start.isoformat() in _slots(bea, option_id, start)
     assert _initiate(bea, option_id, "bea@example.com", start).status_code == 200
+    assert fake_stripe["expired"] == ["cs_1"]  # Ana's page can no longer be paid
+
+
+def _lapse_holds():
+    BookingDraft.query.update({
+        BookingDraft.created_at: datetime.utcnow() - timedelta(minutes=11),
+        BookingDraft.expires_at: datetime.utcnow() - timedelta(minutes=1),
+    })
+    db.session.commit()
+
+
+def _admin_browser(app):
+    admin = AdminAccount(name="A", email="a@example.com")
+    admin.set_password("admin-password")
+    db.session.add(admin)
+    db.session.commit()
+    return _browser(app, role="admin", user_id=admin.id)
+
+
+def _take_slot(how, app, start):
+    """Someone else takes the time, through each of the ways to book one."""
+    if how == "checkout":
+        return _initiate(_browser(app), _paid_service(), "bea@example.com", start)
+    if how == "free":
+        return _browser(app).post(
+            "/api/appointments", json=_booking(_free_service(), email="bea@example.com"), headers=CSRF
+        )
+    admin = _admin_browser(app)
+    guest = {"guest_name": "Bea", "guest_email": "bea@example.com", "duration_minutes": 60}
+    if how == "admin_create":
+        return admin.post("/api/admin/appointments", json={**guest, "scheduled_start": start.isoformat()}, headers=CSRF)
+    other = TattooAppointment(reference_code="APT-M", scheduled_start=_start(hour=15), duration_minutes=60, status="confirmed")
+    db.session.add(other)
+    db.session.commit()
+    return admin.patch(f"/api/admin/appointments/{other.id}", json={"scheduled_start": start.isoformat()}, headers=CSRF)
+
+
+EVERY_BOOKING_PATH = pytest.mark.parametrize("how", ["checkout", "free", "admin_create", "admin_move"])
+
+
+def _lapsed_checkout(app, start):
+    assert _initiate(_browser(app), _paid_service(), "ana@example.com", start).status_code == 200
+    _lapse_holds()
+
+
+@EVERY_BOOKING_PATH
+def test_taking_a_lapsed_slot_closes_the_old_checkout_first(app, fake_stripe, how):
+    start = _start()
+    _lapsed_checkout(app, start)
+    assert _take_slot(how, app, start).status_code in (200, 201)
+    assert fake_stripe["expired"] == ["cs_1"]
+
+
+@EVERY_BOOKING_PATH
+def test_lapsed_slot_that_was_paid_after_all_is_not_given_away(app, fake_stripe, monkeypatch, how):
+    start = _start()
+    _lapsed_checkout(app, start)
+    _refuse_to_expire(monkeypatch, "complete")
+    assert _take_slot(how, app, start).status_code in (400, 409)
+    assert BookingDraft.query.count() == 1 and len(fake_stripe["created"]) == 1
+    assert TattooAppointment.query.filter_by(scheduled_start=start).count() == 0
+    assert start.isoformat() not in _slots(_browser(app), _paid_service(), start)  # reserved again
+
+
+@EVERY_BOOKING_PATH
+def test_lapsed_slot_is_not_given_away_while_stripe_cannot_be_reached(app, fake_stripe, monkeypatch, how):
+    start = _start()
+    _lapsed_checkout(app, start)
+
+    def unreachable(session_id):
+        raise stripe.error.APIConnectionError("down")
+
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.expire", unreachable)
+    assert _take_slot(how, app, start).status_code == 503
+    assert TattooAppointment.query.filter_by(scheduled_start=start).count() == 0
+    assert BookingDraft.query.count() == 1
+
+
+def test_closed_checkouts_are_not_asked_about_again(app, fake_stripe):
+    start = _start()
+    _lapsed_checkout(app, start)
+    _take_slot("checkout", app, start)
+    newest = BookingDraft.query.filter_by(email="bea@example.com").one()
+    newest.created_at = datetime.utcnow() - timedelta(minutes=11)
+    newest.expires_at = datetime.utcnow() - timedelta(minutes=1)
+    db.session.commit()
+    assert _initiate(_browser(app), _paid_service(), "cat@example.com", start).status_code == 200
+    assert fake_stripe["expired"] == ["cs_1", "cs_2"]
+
+
+def test_customer_can_still_pay_after_the_hold_if_nobody_took_the_time(app, fake_stripe, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.routes.checkout.send_booking_confirmation_email", lambda *a, **k: True)
+    monkeypatch.setattr(
+        "app.routes.checkout.send_internal_booking_notification", lambda *a, **k: sent.append(k["schedule_conflict"])
+    )
+    _lapsed_checkout(app, _start())
+    assert _pay(_browser(app), monkeypatch, BookingDraft.query.one()).status_code == 200
+    assert sent == [False]
 
 
 def test_restarting_checkout_closes_the_previous_one(app, fake_stripe):
@@ -374,8 +470,8 @@ def test_paid_booking_is_kept_and_flagged_when_the_slot_was_taken(app, fake_stri
     ana, bea = _browser(app), _browser(app)
     _initiate(ana, option_id, "ana@example.com", start)
     first = BookingDraft.query.one()
-    first.expires_at = datetime.utcnow() - timedelta(seconds=1)
-    db.session.commit()
+    # Closed as far as Stripe told us, yet a payment still arrives.
+    _lapse_holds()
     _initiate(bea, option_id, "bea@example.com", start)
     second = BookingDraft.query.filter(BookingDraft.email == "bea@example.com").one()
 

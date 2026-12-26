@@ -1,5 +1,6 @@
 """Admin appointments and their assets."""
 
+import stripe
 from flask import current_app, g, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
@@ -9,7 +10,12 @@ from ..emails import send_appointment_status_update_email
 from ..models import AdminAccount, AppointmentAsset, ClientAccount, TattooAppointment, UserNotification
 from ..status_helpers import format_status_label
 from .base import _parse_pagination, admin_required, api_bp, log_admin_activity, parse_bool
-from .checkout import generate_reference_code
+from .checkout import (
+    SLOT_CHECK_FAILED_MESSAGE,
+    StripePaymentError,
+    _close_lapsed_checkouts,
+    generate_reference_code,
+)
 from .media import _normalize_private_upload_url
 from .scheduling import (
     DEFAULT_SLOT_INTERVAL_MINUTES,
@@ -25,6 +31,20 @@ from .scheduling import (
     parse_iso_datetime,
 )
 from .serializers import _serialize_asset_file_url, serialize_admin, serialize_appointment
+
+
+def _lapsed_checkout_problem(start, duration_minutes):
+    """Close checkouts that ran out on this time; an error response when it cannot be given away."""
+    try:
+        with db.session.no_autoflush:
+            slot_free = _close_lapsed_checkouts(start, duration_minutes)
+    except (stripe.error.StripeError, StripePaymentError):
+        db.session.rollback()
+        current_app.logger.exception("Unable to close an earlier checkout for this time.")
+        return jsonify({"error": SLOT_CHECK_FAILED_MESSAGE}), 503
+    if not slot_free:
+        return jsonify({"error": "A customer has just paid for this time. Their booking will appear shortly."}), 409
+    return None
 
 
 @api_bp.route("/api/admin/appointments", methods=["POST"])
@@ -170,6 +190,12 @@ def admin_create_appointment():
         placement_notes=placement_notes or None,
         suggested_duration_minutes=suggested_duration,
     )
+
+    if scheduled_start and duration_minutes:
+        # Last, so a request refused above never costs anyone their open checkout.
+        problem = _lapsed_checkout_problem(scheduled_start, duration_minutes)
+        if problem:
+            return problem
 
     db.session.add(appointment)
 
@@ -430,6 +456,9 @@ def admin_update_appointment(appointment_id):
         slot_available = any(abs(int((slot["start"] - slot_start).total_seconds())) < 60 for slot in available_slots)
         if not slot_available:
             return jsonify({"error": _admin_slot_unavailable_message(slot_start, slot_duration)}), 409
+        problem = _lapsed_checkout_problem(slot_start, slot_duration)
+        if problem:
+            return problem
 
     appointment.scheduled_start = new_start
     appointment.duration_minutes = new_duration

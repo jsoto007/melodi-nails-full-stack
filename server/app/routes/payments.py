@@ -43,6 +43,7 @@ from .checkout import (
     CHECKOUT_UNAVAILABLE_MESSAGE,
     STRIPE_MINIMUM_CHARGE_CENTS,
     StripePaymentError,
+    _close_lapsed_checkouts,
     _create_stripe_checkout_for_draft,
     _fulfill_booking_draft,
     _hold_slot_for_delayed_payment,
@@ -135,7 +136,7 @@ def payment_health():
 
 @api_bp.route("/api/payments/stripe/initiate", methods=["POST"])
 @limiter.limit("120 per hour", error_message=BOOKING_RATE_LIMIT_MESSAGE)
-# Each success holds a slot for up to 35 minutes, so those are limited more tightly.
+# Each success holds a slot for 10 minutes, so those are limited more tightly.
 @limiter.limit(
     "20 per hour",
     error_message=BOOKING_RATE_LIMIT_MESSAGE,
@@ -206,6 +207,9 @@ def initiate_stripe_booking():
     all_options = session_options + addon_options
     duration_minutes = _session_options_total_duration(all_options)
 
+    def slot_taken():
+        return jsonify({"errors": [{"field": "scheduled_start", "message": "The selected time is no longer available. Please choose another slot."}]}), 400
+
     def slot_problem():
         available_slots, _ = build_available_slots(
             scheduled_start.date(),
@@ -220,10 +224,10 @@ def initiate_stripe_booking():
             # Same customer, another tab or device. A second checkout would let both be paid.
             return jsonify({
                 "error": "You already have a checkout open for this time. Finish it in the other tab or device, "
-                "or try again in 35 minutes.",
+                "or try again in 10 minutes.",
                 "code": "checkout_open",
             }), 409
-        return jsonify({"errors": [{"field": "scheduled_start", "message": "The selected time is no longer available. Please choose another slot."}]}), 400
+        return slot_taken()
 
     # Checked before closing anything: a taken time must not cost them a checkout that still works.
     same_customer_ids = _same_customer_draft_ids(scheduled_start, email, phone, first_name, last_name)
@@ -320,7 +324,16 @@ def initiate_stripe_booking():
     draft.session_option_items = [BookingDraftSessionOption(**snapshot) for snapshot in item_snapshots]
     db.session.add(draft)
     try:
+        # Last, so a request refused above never costs anyone their open checkout.
+        with db.session.no_autoflush:
+            slot_free = _close_lapsed_checkouts(scheduled_start, duration_minutes)
+        if not slot_free:
+            return slot_taken()
         db.session.commit()
+    except (stripe.error.StripeError, StripePaymentError):
+        db.session.rollback()
+        current_app.logger.exception("Unable to close an earlier checkout for this time.")
+        return jsonify({"error": CHECKOUT_UNAVAILABLE_MESSAGE}), 503
     except SQLAlchemyError as exc:
         db.session.rollback()
         current_app.logger.exception(
@@ -359,7 +372,10 @@ def initiate_stripe_booking():
         return jsonify({"error": "Unable to initiate booking. Please try again."}), 500
 
     _remember_held_draft(draft_id)
-    return jsonify({"checkout_client_secret": checkout.get("client_secret")}), 200
+    return jsonify({
+        "checkout_client_secret": checkout.get("client_secret"),
+        "hold_minutes": int(CHECKOUT_HOLD_TTL.total_seconds() // 60),
+    }), 200
 
 
 @api_bp.route("/api/payments/stripe/verify-session", methods=["POST"])

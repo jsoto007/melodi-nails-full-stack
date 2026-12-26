@@ -1,6 +1,7 @@
 """Free bookings and the public booking lookup."""
 
-from flask import jsonify, request, session
+import stripe
+from flask import current_app, jsonify, request, session
 from flask_limiter.util import get_remote_address
 from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,7 +14,12 @@ from ..models import AppointmentAsset, ClientAccount, SessionOption, TattooAppoi
 from .auth import _issue_email_verification_token
 from .base import PASSWORD_MIN_LENGTH, _stripe_payments_active, api_bp, get_current_user, parse_bool
 from .catalog import calculate_booking_fee_amount, calculate_session_price_cents, load_booking_fee_percent
-from .checkout import generate_reference_code
+from .checkout import (
+    SLOT_CHECK_FAILED_MESSAGE,
+    StripePaymentError,
+    _close_lapsed_checkouts,
+    generate_reference_code,
+)
 from .scheduling import (
     DEFAULT_SLOT_INTERVAL_MINUTES,
     INDEX_TO_DAY,
@@ -245,6 +251,17 @@ def create_appointment():
         appointment.guest_name = appointment.contact_name
         appointment.guest_email = appointment.contact_email
         appointment.guest_phone = appointment.contact_phone
+
+    try:
+        # Last, so a request refused above never costs anyone their open checkout.
+        with db.session.no_autoflush:
+            slot_free = _close_lapsed_checkouts(scheduled_start, duration_minutes)
+    except (stripe.error.StripeError, StripePaymentError):
+        db.session.rollback()
+        current_app.logger.exception("Unable to close an earlier checkout for this time.")
+        return jsonify({"error": SLOT_CHECK_FAILED_MESSAGE}), 503
+    if not slot_free:
+        return jsonify({"errors": [{"field": "scheduled_start", "message": "The selected time is unavailable. Please choose another slot."}]}), 400
 
     db.session.add(appointment)
     db.session.flush()

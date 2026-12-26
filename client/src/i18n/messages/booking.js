@@ -65,6 +65,7 @@ export default {
       secure: 'Secure checkout by Stripe',
       eyebrow: 'Almost there',
       title: 'Complete your booking',
+      hold: 'We are holding this time for you for {minutes} minutes.',
       loading: 'Loading secure checkout…',
     },
     summary: {
@@ -119,7 +120,7 @@ export default {
       checkout: 'Unable to start checkout. Please try again.',
       alreadyPaid: 'This booking is already paid. Check your email for the confirmation, or contact us.',
       checkoutOpen:
-        'You already have a checkout open for this time. Finish it in the other tab or device, or try again in 35 minutes.',
+        'You already have a checkout open for this time. Finish it in the other tab or device, or try again in 10 minutes.',
     },
   },
   es: {
@@ -187,6 +188,7 @@ export default {
       secure: 'Pago seguro con Stripe',
       eyebrow: 'Ya casi terminas',
       title: 'Completa tu reserva',
+      hold: 'Te guardamos esta hora durante {minutes} minutos.',
       loading: 'Cargando el pago seguro…',
     },
     summary: {
@@ -241,7 +243,7 @@ export default {
       checkout: 'No pudimos iniciar el pago. Inténtalo de nuevo.',
       alreadyPaid: 'Esta cita ya está pagada. Revisa tu correo para ver la confirmación o contáctanos.',
       checkoutOpen:
-        'Ya tienes un pago abierto para esta hora. Termínalo en la otra pestaña o dispositivo, o inténtalo de nuevo en 35 minutos.',
+        'Ya tienes un pago abierto para esta hora. Termínalo en la otra pestaña o dispositivo, o inténtalo de nuevo en 10 minutos.',
     },
   },
 };

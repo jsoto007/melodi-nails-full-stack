@@ -383,12 +383,13 @@ def _remember_held_draft(draft_id: str) -> None:
     session[HELD_DRAFTS_SESSION_KEY] = [*_held_draft_ids(), draft_id][-MAX_REMEMBERED_DRAFTS:]
 
 
-def _active_checkout_holds(day_start: datetime, day_end: datetime):
-    """(email, start, end) of slots reserved by other customers who are paying right now."""
+def _unbooked_checkouts(window_start: datetime, window_end: datetime, *criteria):
+    """(draft id, Stripe session id, email, start, end) of matching unbooked checkouts in this window."""
     # Columns, not BookingDraft objects: each draft carries the customer's photos.
     rows = (
         db.session.query(
             BookingDraft.id,
+            BookingDraft.stripe_session_id,
             BookingDraft.email,
             BookingDraft.scheduled_start,
             func.sum(BookingDraftSessionOption.duration_minutes),
@@ -398,23 +399,32 @@ def _active_checkout_holds(day_start: datetime, day_end: datetime):
         .outerjoin(SessionOption, SessionOption.id == BookingDraft.session_option_id)
         .filter(
             BookingDraft.fulfilled_appointment_id.is_(None),
-            BookingDraft.expires_at > datetime.utcnow(),
-            BookingDraft.scheduled_start < day_end,
-            BookingDraft.scheduled_start >= day_start - timedelta(hours=12),
+            BookingDraft.scheduled_start < window_end,
+            BookingDraft.scheduled_start >= window_start - timedelta(hours=12),
+            *criteria,
         )
-        .group_by(BookingDraft.id, BookingDraft.email, BookingDraft.scheduled_start)
+        .group_by(BookingDraft.id, BookingDraft.stripe_session_id, BookingDraft.email, BookingDraft.scheduled_start)
         .all()
     )
-    own_ids = set(_held_draft_ids())
-    holds = []
-    for draft_id, email, start, items_minutes, option_minutes in rows:
+    checkouts = []
+    for draft_id, stripe_session_id, email, start, items_minutes, option_minutes in rows:
         minutes = int(items_minutes or option_minutes or 0)
-        if draft_id in own_ids or not minutes:
-            continue
         end = start + timedelta(minutes=minutes + BOOKING_TURNAROUND_MINUTES)
-        if end > day_start:
-            holds.append(((email or "").lower(), start, end))
-    return holds
+        if minutes and end > window_start:
+            checkouts.append((draft_id, stripe_session_id, (email or "").lower(), start, end))
+    return checkouts
+
+
+def _active_checkout_holds(day_start: datetime, day_end: datetime):
+    """(email, start, end) of slots reserved by other customers who are paying right now."""
+    own_ids = set(_held_draft_ids())
+    return [
+        (email, start, end)
+        for draft_id, _, email, start, end in _unbooked_checkouts(
+            day_start, day_end, BookingDraft.expires_at > datetime.utcnow()
+        )
+        if draft_id not in own_ids
+    ]
 
 
 def _hold_on_slot(start: datetime, duration_minutes: int, *, email: str | None = None) -> bool:
@@ -430,7 +440,7 @@ def _hold_on_slot(start: datetime, duration_minutes: int, *, email: str | None =
 def _admin_slot_unavailable_message(start: datetime, duration_minutes: int) -> str:
     if _hold_on_slot(start, duration_minutes):
         return (
-            "A customer is paying for this time right now. Most payments finish within 35 minutes; "
+            "A customer is paying for this time right now. Most payments finish within 10 minutes; "
             "bank payments can take days."
         )
     return "Selected time slot is unavailable."

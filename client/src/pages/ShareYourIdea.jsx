@@ -207,6 +207,7 @@ export default function ShareYourIdea() {
   );
   const [paymentConfig, setPaymentConfig] = useState(null);
   const [clientSecret, setClientSecret] = useState(null);
+  const [holdMinutes, setHoldMinutes] = useState(null);
   const [step, setStep] = useState(STEP_SERVICE);
   const stepCardRef = useRef(null);
   const isFirstStepRender = useRef(true);
@@ -539,6 +540,7 @@ export default function ShareYourIdea() {
       };
       const response = await apiPost('/api/payments/stripe/initiate', payload);
       if (response?.checkout_client_secret) {
+        setHoldMinutes(response.hold_minutes || null);
         setClientSecret(response.checkout_client_secret);
         return;
       }
@@ -619,6 +621,9 @@ export default function ShareYourIdea() {
           <FadeIn className="mb-8 text-center">
             <p className="mb-2 text-xs font-semibold uppercase tracking-[0.4em] text-[#6f7863]">{t('booking.checkout.eyebrow')}</p>
             <h1 className="font-serif text-3xl text-[#2a3923] sm:text-4xl">{t('booking.checkout.title')}</h1>
+            {holdMinutes ? (
+              <p className="mt-3 text-sm text-[#6f7863]">{t('booking.checkout.hold', { minutes: holdMinutes })}</p>
+            ) : null}
           </FadeIn>
           <div className="mx-auto max-w-2xl space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-2xl border border-[#d9cbbc] bg-[#fffdf9] px-5 py-4 text-sm">
