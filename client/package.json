@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "lint": "eslint src --ext .js,.jsx",
     "format": "prettier --write .",
+    "e2e": "playwright test",
     "check:i18n": "node scripts/check-i18n.mjs"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
     "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@vitejs/plugin-react": "^4.2.0",
     "autoprefixer": "^10.4.17",
     "eslint": "^8.57.0",

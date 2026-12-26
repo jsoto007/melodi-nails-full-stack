@@ -19,9 +19,11 @@ cp server/.env.example server/.env
 ### Server
 
 ```bash
+python3.13 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
 cd server
-pipenv install
-pipenv run flask --app wsgi run --debug
+flask --app wsgi init-db   # new, empty database only
+flask --app wsgi run --debug
 ```
 
 The Flask server now serves the built Vite bundle from `client/dist`. Run `npm run build --prefix client` (or let the Procfile `assets` process handle it) before starting the web process in production so non-API routes resolve.
@@ -31,8 +33,9 @@ The Flask server now serves the built Vite bundle from `client/dist`. Run `npm r
 1. Install PostgreSQL 17 (macOS Homebrew: `brew install postgresql@17`) and ensure the service is running (`brew services start postgresql@17`).
 2. Create the development database: `createdb melodi_nails_dev`.
 3. Copy `.env.example` to `.env` inside `server/` and adjust `DATABASE_URI` if your credentials differ. The example points to `postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/melodi_nails_dev`.
-4. Apply migrations (or allow `db.create_all()` on first boot): `pipenv run flask db upgrade`. The app also applies any pending migrations itself before it serves its first request (see `AUTO_MIGRATE` below), so a forgotten upgrade cannot leave the schema behind the code.
-5. Seed demo data: `pipenv run python seed.py`.
+4. Create the tables with `flask --app wsgi init-db`. Migrations alone cannot build an empty database; they update an existing one (`flask --app wsgi db upgrade`). The app also applies any pending migrations itself before it serves its first request (see `AUTO_MIGRATE` below), so a forgotten upgrade cannot leave the schema behind the code.
+5. Seed demo data: `python seed.py`. **It wipes the database first.** It prints the admin password it creates, or uses `SEED_ADMIN_PASSWORD` if set.
+6. Change an admin's password at any time with `flask --app wsgi set-admin-password EMAIL`.
 
 ### Client
 
@@ -52,6 +55,23 @@ Available scripts:
 
 The dev server proxies `/api/*` to `http://127.0.0.1:5000`, keeping credentialed cookies and CSRF tokens aligned with the Flask backend.
 
+## Tests
+
+```bash
+pip install pytest
+pytest                      # API tests, on an in-memory database
+```
+
+Set `TEST_POSTGRES_URI` to a **local scratch** PostgreSQL database to also run the locking, foreign key and migration tests.
+
+```bash
+cd client
+npm run build
+E2E_PYTHON=../.venv/bin/python npm run e2e
+```
+
+The browser tests book, pay, sign in and use the admin screens in Chromium (`npx playwright install chromium` once). They start the real app on a throwaway database with fake Stripe and email (`tests/e2e_server.py`), so they never reach a real service.
+
 ## Environment variables
 
 | Name | Location | Description |
@@ -70,7 +90,6 @@ The dev server proxies `/api/*` to `http://127.0.0.1:5000`, keeping credentialed
 | `STRIPE_PUBLISHABLE_KEY` | `server/.env` | Stripe publishable key exposed to the client config endpoint. |
 | `STRIPE_CURRENCY` | `server/.env` | Currency code for bookings (default `USD`). |
 | `STRIPE_COUNTRY_CODE` | `server/.env` | Two-letter country code for checkout display (default `US`). |
-| `STRIPE_FAKE_PAYMENTS` | `server/.env` | Set to `true` to bypass live Stripe checkout during development. |
 | `MAILGUN_DOMAIN` | `server/.env` | Mailgun domain used for outgoing confirmation & activation emails. |
 | `MAILGUN_API_KEY` | `server/.env` | Private Mailgun API key for delivering messages. |
 | `MAILGUN_FROM` / `MAILGUN_FROM_EMAIL` | `server/.env` | Sender address for automated emails (e.g. `Melodi Nails <melodinails@mail.sotodev.com>`). `MAILGUN_FROM` takes priority; `MAILGUN_FROM_EMAIL` is accepted as a fallback. |
@@ -79,7 +98,8 @@ The dev server proxies `/api/*` to `http://127.0.0.1:5000`, keeping credentialed
 ### Payments & uploads
 
 - **Uploads** – When the optional `UPLOADS_S3_*` variables are populated, media uploaded from the admin dashboard is streamed directly to S3 and served from the bucket (or a CDN you configure with `UPLOADS_PUBLIC_BASE_URL`). Without these values, uploads are stored in the database (and mirrored to disk) so they survive deployments; S3/CDN storage is still recommended for large files.
-- **Stripe checkout** – Booking submissions now create an appointment draft and redirect the client into Stripe Checkout. After payment succeeds, the confirmation page verifies the Stripe session and records the payment against the appointment. Use `STRIPE_FAKE_PAYMENTS=true` locally if you want to bypass live checkout during development.
+- **Stripe checkout** – A booking is saved as a draft and paid in Stripe's embedded checkout; the appointment is created once payment succeeds (confirmation page or webhook, whichever comes first).
+- **Slot hold** – Starting checkout holds the time for 10 minutes. After that the customer can still pay while Stripe keeps the page open (about 30 minutes) as long as nobody else took the time; when someone does, the first customer's payment page is closed before the new booking goes ahead.
 
 ## Architecture
 
@@ -94,7 +114,6 @@ The dev server proxies `/api/*` to `http://127.0.0.1:5000`, keeping credentialed
 - Descriptive `alt` text for imagery and discernible labels for interactive elements.
 - Keyboard-friendly navigation with focus trapping in dialogs and lightbox, plus arrow-key tabs.
 - Respects `prefers-reduced-motion`; lazy loads gallery imagery.
-- Theme toggle persists user choice and honors initial system preference.
 
 ## Deployment notes
 
