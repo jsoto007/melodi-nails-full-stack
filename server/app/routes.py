@@ -149,6 +149,8 @@ PAYMENT_HOLD_TTL = timedelta(minutes=30)
 # Stripe refuses sessions that expire in less than 30 minutes.
 CHECKOUT_SESSION_TTL = timedelta(minutes=31)
 CHECKOUT_HOLD_TTL = timedelta(minutes=35)
+# Bank debits finish the checkout at once but settle days later.
+PENDING_PAYMENT_HOLD_TTL = timedelta(days=7)
 HELD_DRAFTS_SESSION_KEY = "held_booking_drafts"
 MAX_REMEMBERED_DRAFTS = 5
 CHECKOUT_UNAVAILABLE_MESSAGE = "Unable to start checkout right now. Please try again soon."
@@ -2176,9 +2178,30 @@ def _checkout_is_over(stripe_session_id: str) -> bool:
     intent_id = checkout.get("payment_intent")
     if (checkout.get("payment_status") or "").lower() != "unpaid" or not intent_id:
         return False
-    # Delayed methods (bank debits) complete the checkout first and can fail days later.
-    intent = client.PaymentIntent.retrieve(intent_id)
+    return _delayed_payment_failed(intent_id)
+
+
+def _delayed_payment_failed(intent_id: str) -> bool:
+    """Delayed methods (bank debits) complete the checkout first and can fail days later."""
+    intent = _stripe_client().PaymentIntent.retrieve(intent_id)
     return _stripe_get(intent, "status") in {"requires_payment_method", "canceled"}
+
+
+def _hold_slot_for_delayed_payment(draft: BookingDraft, checkout: dict) -> None:
+    """Keep the time reserved while a finished checkout settles, or free it if the payment failed."""
+    if (checkout.get("status") or "").lower() != "complete" or draft.fulfilled_appointment_id:
+        return
+    intent_id = checkout.get("payment_intent")
+    try:
+        failed = bool(intent_id) and _delayed_payment_failed(intent_id)
+    except stripe.error.StripeError:
+        failed = False  # Unknown: keeping the time is safer than selling it twice.
+    if failed:
+        draft.expires_at = datetime.utcnow()
+    else:
+        # Counted from the start, so repeated checks cannot extend it forever.
+        draft.expires_at = max(draft.expires_at, draft.created_at + PENDING_PAYMENT_HOLD_TTL)
+    db.session.commit()
 
 
 def _release_checkouts(draft_ids: list[str]) -> str | None:
@@ -2286,7 +2309,10 @@ def _hold_on_slot(start: datetime, duration_minutes: int, *, email: str | None =
 
 def _admin_slot_unavailable_message(start: datetime, duration_minutes: int) -> str:
     if _hold_on_slot(start, duration_minutes):
-        return "A customer is paying for this time right now. Try again in up to 35 minutes."
+        return (
+            "A customer is paying for this time right now. Most payments finish within 35 minutes; "
+            "bank payments can take days."
+        )
     return "Selected time slot is unavailable."
 
 
@@ -5266,6 +5292,7 @@ def verify_stripe_checkout_session():
         checkout_status = (stripe_session.get("status") or "").lower()
         if checkout_status == "expired":
             return jsonify({"error": "Payment session expired. Please start a new booking.", "payment_status": "expired"}), 400
+        _hold_slot_for_delayed_payment(draft, stripe_session)
         return jsonify({"payment_status": "processing", "message": "Payment is still processing."}), 202
 
     try:
@@ -5321,7 +5348,11 @@ def stripe_webhook():
     event_type = event.get("type") or ""
     event_object = ((event.get("data") or {}).get("object")) or {}
 
-    if event_type not in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
+    if event_type not in {
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+        "checkout.session.async_payment_failed",
+    }:
         return jsonify({"received": True}), 200
 
     checkout_session_id = (event_object.get("id") or "").strip()
@@ -5344,6 +5375,7 @@ def stripe_webhook():
         return jsonify({"received": True}), 200
 
     if not _stripe_checkout_payment_is_complete(event_object):
+        _hold_slot_for_delayed_payment(draft, event_object)
         return jsonify({"received": True, "status": "processing"}), 200
 
     try:

@@ -36,6 +36,14 @@ export function parseStudioDate(value) {
   return new Date(instant);
 }
 
+// Record timestamps (created_at, last_login_at, ...) also arrive without a zone,
+// but they are UTC. Pass them through this before formatting.
+export function parseUtcDate(value) {
+  if (value == null || value === '') return null;
+  const date = new Date(typeof value === 'string' && NAIVE_DATE_TIME.test(value) ? `${value.replace(' ', 'T')}Z` : value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 // Today's date at the studio, as YYYY-MM-DD.
 export function studioToday() {
   return new Date(studioWallClock(Date.now())).toISOString().slice(0, 10);

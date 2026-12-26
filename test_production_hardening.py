@@ -496,6 +496,38 @@ def test_failed_bank_payment_can_be_retried_but_a_pending_one_cannot(
     assert _initiate(ana, option_id, "ana@example.com", start).status_code == expected
 
 
+def test_pending_bank_payment_keeps_the_slot_until_it_settles(app, client, fake_stripe, monkeypatch):
+    option_id, start = _paid_service(), _start(days=3)
+    ana, bea = _browser(app), _browser(app)
+    _initiate(ana, option_id, "ana@example.com", start)
+    draft = BookingDraft.query.one()
+    intent = {"status": "processing"}
+    checkout = {
+        "id": "cs_1", "status": "complete", "payment_status": "unpaid", "payment_intent": "pi_1",
+        "metadata": {"booking_draft_id": draft.id},
+    }
+    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda pid: intent)
+
+    def webhook(kind):
+        event = {"type": f"checkout.session.{kind}", "data": {"object": checkout}}
+        monkeypatch.setattr("app.routes.stripe.Webhook.construct_event", lambda *a, **k: event)
+        response = client.post("/api/payments/stripe/webhook", data=b"{}", headers={"Stripe-Signature": "test"})
+        assert response.status_code == 200
+
+    webhook("completed")
+    first_expiry = draft.expires_at
+    assert first_expiry > datetime.utcnow() + timedelta(days=6)
+    webhook("completed")
+    assert draft.expires_at == first_expiry  # a repeat does not extend it
+    assert start.isoformat() not in _slots(bea, option_id, start)
+    assert _initiate(bea, option_id, "bea@example.com", start).status_code == 400
+
+    intent["status"] = "requires_payment_method"
+    webhook("async_payment_failed")
+    assert start.isoformat() in _slots(bea, option_id, start)
+    assert TattooAppointment.query.count() == 0
+
+
 def test_choosing_a_taken_time_keeps_the_open_checkout(app, fake_stripe):
     option_id, first, taken = _paid_service(), _start(hour=11), _start(hour=14)
     ana, bea = _browser(app), _browser(app)
