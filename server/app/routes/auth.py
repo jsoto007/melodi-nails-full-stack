@@ -36,6 +36,13 @@ PASSWORD_RESET_TTL = timedelta(minutes=30)
 VERIFICATION_CODE_LENGTH = 6
 
 
+def _code_attempt_key() -> str:
+    """Counts guesses per email, so a six-digit code cannot be guessed from many addresses."""
+    payload = request.get_json(silent=True)
+    email = payload.get("email") if isinstance(payload, dict) else None
+    return f"code:{str(email or '').strip().lower()}"
+
+
 def _hash_activation_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -341,6 +348,7 @@ def request_email_verification():
 
 @api_bp.route("/api/auth/email/verify", methods=["POST"])
 @limiter.limit("10 per hour")
+@limiter.limit("20 per hour", key_func=_code_attempt_key)
 def confirm_email_verification():
     payload = request.get_json(silent=True) or {}
     email = (payload.get("email") or "").strip().lower()
@@ -421,6 +429,7 @@ def forgot_password():
 
 @api_bp.route("/api/auth/forgot-password/confirm", methods=["POST"])
 @limiter.limit("10 per hour")
+@limiter.limit("20 per hour", key_func=_code_attempt_key)
 def forgot_password_confirm():
     payload = request.get_json(silent=True) or {}
     email = (payload.get("email") or "").strip().lower()

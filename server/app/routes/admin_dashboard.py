@@ -14,7 +14,7 @@ from ..models import (
     TattooAppointment,
     TattooCategory,
 )
-from .base import admin_required, api_bp, get_current_admin
+from .base import CLIENT_ROLES, admin_required, api_bp, get_current_admin
 from .serializers import (
     serialize_activity,
     serialize_admin,
@@ -112,7 +112,7 @@ def admin_dashboard():
             },
             "user_management": {
                 "recent_users": [serialize_user_profile(user) for user in recent_users],
-                "available_roles": ["user", "staff", "vip"],
+                "available_roles": list(CLIENT_ROLES),
             },
             "activity_tracking": [serialize_activity(entry) for entry in recent_activity],
             "analytics": {

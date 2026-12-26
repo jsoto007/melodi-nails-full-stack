@@ -2,7 +2,7 @@
 
 import base64
 import hashlib
-from datetime import datetime
+import mimetypes
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,11 +18,23 @@ from sqlalchemy.orm import joinedload
 from werkzeug.utils import secure_filename
 
 from ..config import DEFAULT_DEV_SECRET_KEY, db
-from ..models import AppointmentAsset, ClientAccount, ClientDocument, GalleryItem, StoredUpload
+from ..models import AppointmentAsset, ClientDocument, GalleryItem, StoredUpload
 
 
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
 ALLOWED_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+# Never taken from the uploader: a .txt declared as text/html would run as a page on our site.
+UPLOAD_CONTENT_TYPES = {
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+    "pdf": "application/pdf",
+    "txt": "text/plain",
+    "doc": "application/msword",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+INLINE_CONTENT_TYPES = ALLOWED_IMAGE_MIME_TYPES | {"application/pdf"}
 ALLOWED_UPLOAD_EXTENSIONS = ALLOWED_IMAGE_EXTENSIONS | {"pdf", "txt", "doc", "docx"}
 
 
@@ -32,6 +44,15 @@ class MediaStorageError(Exception):
 
 def _use_s3_uploads() -> bool:
     return bool(current_app.config.get("UPLOADS_S3_BUCKET"))
+
+
+def _safe_content_type(filename: str, stored_type: str | None = None) -> str:
+    """The type to serve a file as, whatever its uploader claimed (old rows included)."""
+    extension = Path(filename).suffix.lower().lstrip(".")
+    # Optimising can leave a PNG under a .jpg name, so trust the type we detected then.
+    if extension in ALLOWED_IMAGE_EXTENSIONS and stored_type in ALLOWED_IMAGE_MIME_TYPES:
+        return stored_type
+    return UPLOAD_CONTENT_TYPES.get(extension) or mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
 
 def _build_s3_key(filename: str) -> str:
@@ -164,7 +185,7 @@ def _prepare_upload_payload(file_storage, safe_name: str) -> tuple[bytes, str]:
     file_storage.stream.seek(0)
     raw_payload = file_storage.read()
     file_storage.stream.seek(0)
-    content_type = file_storage.mimetype or "application/octet-stream"
+    content_type = _safe_content_type(safe_name)
     extension = Path(safe_name).suffix.lower().lstrip(".")
     if extension in ALLOWED_IMAGE_EXTENSIONS:
         optimized, new_content_type = _optimize_image_bytes(raw_payload, safe_name, content_type)
@@ -179,16 +200,6 @@ def _store_media_locally(file_storage, safe_name: str):
     destination.write_bytes(payload)
     _persist_upload_record(safe_name, payload, content_type)
     return safe_name, f"/api/uploads/{safe_name}"
-
-
-def _public_s3_url(bucket: str, key: str) -> str:
-    explicit_base = current_app.config.get("UPLOADS_PUBLIC_BASE_URL")
-    if explicit_base:
-        return f"{explicit_base.rstrip('/')}/{key}"
-    region = current_app.config.get("UPLOADS_S3_REGION") or ""
-    if region and region.lower() != "us-east-1":
-        return f"https://{bucket}.s3.{region}.amazonaws.com/{key}"
-    return f"https://{bucket}.s3.amazonaws.com/{key}"
 
 
 def _store_media_s3(file_storage, safe_name: str):
@@ -267,18 +278,6 @@ def _identity_cipher():
     return cipher
 
 
-def encrypt_identity_value(value: str | None) -> str | None:
-    if not value:
-        return value
-    cipher = _identity_cipher()
-    if not cipher:
-        return value
-    if value.startswith(IDENTITY_ENCRYPTION_PREFIX):
-        return value
-    token = cipher.encrypt(value.encode("utf-8"))
-    return f"{IDENTITY_ENCRYPTION_PREFIX}{token.decode('utf-8')}"
-
-
 def decrypt_identity_value(value: str | None) -> str | None:
     if not value:
         return value
@@ -296,35 +295,6 @@ def decrypt_identity_value(value: str | None) -> str | None:
             continue
     current_app.logger.warning("Unable to decrypt identity asset with configured key.")
     return None
-
-
-def _latest_identity_assets_for_client(client: ClientAccount):
-    if not client or not hasattr(client, "appointment_assets"):
-        return {}
-    query = client.appointment_assets
-    if hasattr(query, "filter"):
-        candidates = (
-            query.filter(
-                AppointmentAsset.kind.in_(["id_front", "id_back"]),
-                AppointmentAsset.file_url.isnot(None),
-            )
-            .order_by(AppointmentAsset.created_at.desc())
-            .all()
-        )
-    else:
-        candidates = [
-            asset
-            for asset in query
-            if asset.kind in {"id_front", "id_back"} and getattr(asset, "file_url", None)
-        ]
-        candidates.sort(key=lambda asset: asset.created_at or datetime.min, reverse=True)
-    found = {}
-    for asset in candidates:
-        if asset.kind not in found:
-            found[asset.kind] = asset.file_url
-        if len(found) == 2:
-            break
-    return found
 
 
 def allowed_file(filename: str, *, allowed_extensions: set[str] | None = None) -> bool:
@@ -382,7 +352,7 @@ def _normalize_private_upload_url(value: str | None) -> str | None:
     return f"/api/uploads/{filename}"
 
 
-def _resolve_upload_access_control(filename: str | None) -> dict | None:
+def _resolve_upload_access_control(filename: str | None) -> dict:
     """
     Determine who may fetch an uploaded file.
     Returns:
@@ -392,13 +362,16 @@ def _resolve_upload_access_control(filename: str | None) -> dict | None:
     """
     safe_name = secure_filename(filename or "")
     if not safe_name:
-        return None
+        return {"admin_only": True}
     path_variants = {safe_name, f"/api/uploads/{safe_name}"}
-    like_pattern = f"%/{safe_name}"
+
+    def ends_with_name(column):
+        # autoescape: "_" is legal in file names but matches any character in LIKE.
+        return column.endswith(f"/{safe_name}", autoescape=True)
 
     try:
         gallery_item = GalleryItem.query.filter(
-            or_(GalleryItem.image_url.in_(path_variants), GalleryItem.image_url.like(like_pattern))
+            or_(GalleryItem.image_url.in_(path_variants), ends_with_name(GalleryItem.image_url))
         ).first()
     except SQLAlchemyError:
         gallery_item = None
@@ -409,7 +382,7 @@ def _resolve_upload_access_control(filename: str | None) -> dict | None:
 
     try:
         document = ClientDocument.query.filter(
-            or_(ClientDocument.file_url.in_(path_variants), ClientDocument.file_url.like(like_pattern))
+            or_(ClientDocument.file_url.in_(path_variants), ends_with_name(ClientDocument.file_url))
         ).first()
     except SQLAlchemyError:
         document = None
@@ -431,16 +404,17 @@ def _resolve_upload_access_control(filename: str | None) -> dict | None:
             .filter(
                 or_(
                     AppointmentAsset.file_url.in_(path_variants),
-                    AppointmentAsset.file_url.like(like_pattern),
+                    ends_with_name(AppointmentAsset.file_url),
                 )
             )
             .first()
         )
 
     if asset:
-        # Use the correct column name from the AppointmentAsset model.
+        if not asset.uploaded_by_client_id and not asset.is_visible_to_client:
+            return {"admin_only": True}
         owner_id = asset.uploaded_by_client_id or (asset.appointment.client_id if asset.appointment else None)
         if owner_id:
             return {"client_id": owner_id}
-        return {"admin_only": True}
-    return None
+    # Nothing links to it: an upload the studio has not used yet, or a leftover.
+    return {"admin_only": True}

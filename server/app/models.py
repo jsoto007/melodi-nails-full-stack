@@ -618,7 +618,7 @@ class BookingDraft(db.Model):
 
     A draft is created when the user initiates checkout and is fulfilled
     (converted into a real TattooAppointment) once Stripe confirms payment.
-    Drafts expire after 2 hours if never fulfilled.
+    ``expires_at`` is when the reserved time is released, not when payment stops.
     """
 
     __tablename__ = "booking_drafts"
@@ -629,7 +629,8 @@ class BookingDraft(db.Model):
     last_name = db.Column(db.String(120), nullable=False)
     email = db.Column(db.String(255), nullable=False)
     phone = db.Column(db.String(40), nullable=False)
-    session_option_id = db.Column(db.Integer, db.ForeignKey("session_options.id"), nullable=False)
+    # The items keep the name, length and price, so deleting a service cannot lose a booking.
+    session_option_id = db.Column(db.Integer, db.ForeignKey("session_options.id", ondelete="SET NULL"))
     scheduled_start = db.Column(db.DateTime, nullable=False)
     notes = db.Column(db.Text)
     inspiration_data = db.Column(db.Text)  # JSON array of base64 data URLs

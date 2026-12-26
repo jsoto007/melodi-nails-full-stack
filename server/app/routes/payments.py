@@ -20,6 +20,7 @@ from ..models import (
     TattooAppointment,
 )
 from .base import (
+    _clean_inspiration_images,
     _payment_country_code,
     _payment_currency,
     _stripe_payments_active,
@@ -159,11 +160,9 @@ def initiate_stripe_booking():
     phone = (payload.get("phone") or "").strip() or None
     description = (payload.get("notes") or payload.get("description") or "").strip()
 
-    inspiration_urls = payload.get("inspiration_urls") or []
-    if inspiration_urls and not isinstance(inspiration_urls, list):
-        errors.append({"field": "inspiration_urls", "message": "Inspiration URLs must be a list."})
-    else:
-        inspiration_urls = [u for u in inspiration_urls if isinstance(u, str) and u.strip()]
+    inspiration_urls, inspiration_error = _clean_inspiration_images(payload.get("inspiration_urls"))
+    if inspiration_error:
+        errors.append({"field": "inspiration_urls", "message": inspiration_error})
 
     if not first_name:
         errors.append({"field": "first_name", "message": "First name is required."})
@@ -412,7 +411,6 @@ def verify_stripe_checkout_session():
         return jsonify({"error": "Booking session not found or expired."}), 404
 
     if not _stripe_checkout_payment_is_complete(stripe_session):
-        checkout_payment_status = (stripe_session.get("payment_status") or "").lower()
         checkout_status = (stripe_session.get("status") or "").lower()
         if checkout_status == "expired":
             return jsonify({"error": "Payment session expired. Please start a new booking.", "payment_status": "expired"}), 400

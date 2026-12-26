@@ -7,7 +7,7 @@ from sqlalchemy.orm import joinedload
 
 from ..config import db
 from ..emails import send_appointment_status_update_email
-from ..models import AdminAccount, AppointmentAsset, ClientAccount, TattooAppointment, UserNotification
+from ..models import AdminAccount, AppointmentAsset, BookingDraft, ClientAccount, TattooAppointment, UserNotification
 from ..status_helpers import format_status_label
 from .base import _parse_pagination, admin_required, api_bp, log_admin_activity, parse_bool
 from .checkout import (
@@ -229,7 +229,7 @@ def admin_create_appointment():
     except SQLAlchemyError:
         db.session.rollback()
 
-    return jsonify(serialize_appointment(appointment)), 201
+    return jsonify(serialize_appointment(appointment, for_admin=True)), 201
 
 
 @api_bp.route("/api/admin/appointments/<int:appointment_id>", methods=["DELETE"])
@@ -238,6 +238,10 @@ def admin_delete_appointment(appointment_id):
     appointment = TattooAppointment.query.get_or_404(appointment_id)
     reference_code = appointment.reference_code or str(appointment.id)
 
+    # Its checkout goes too, or a repeated Stripe event would book it again.
+    for draft in BookingDraft.query.filter_by(fulfilled_appointment_id=appointment.id):
+        db.session.delete(draft)
+    db.session.flush()
     db.session.delete(appointment)
     admin: AdminAccount = g.current_admin
 
@@ -287,7 +291,7 @@ def admin_list_appointments():
 
     return jsonify(
         {
-            "items": [serialize_appointment(appointment, include_assets=False) for appointment in appointments],
+            "items": [serialize_appointment(appointment, include_assets=False, for_admin=True) for appointment in appointments],
             "meta": {
                 "page": page,
                 "per_page": per_page,
@@ -312,7 +316,7 @@ def admin_get_appointment(appointment_id):
         )
         .get_or_404(appointment_id)
     )
-    return jsonify(serialize_appointment(appointment))
+    return jsonify(serialize_appointment(appointment, for_admin=True))
 
 
 @api_bp.route("/api/admin/appointments/<int:appointment_id>", methods=["PATCH"])
@@ -522,7 +526,7 @@ def admin_update_appointment(appointment_id):
                 appointment.id,
             )
 
-    return jsonify(serialize_appointment(appointment))
+    return jsonify(serialize_appointment(appointment, for_admin=True))
 
 
 @api_bp.route("/api/admin/appointments/<int:appointment_id>/assets", methods=["POST"])

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from html import escape
 from urllib.parse import quote
 from uuid import uuid4
+from typing import TYPE_CHECKING
 
 from flask import current_app
 
@@ -14,6 +15,10 @@ from .booking_confirmation import (
     _format_appointment_datetime,
     _format_currency,
 )
+
+if TYPE_CHECKING:
+    from ..models import TattooAppointment
+
 
 def _payment_label(charge_amount_cents: int, pay_full_amount: bool, booking_fee_percent: int) -> str:
     if charge_amount_cents <= 0:

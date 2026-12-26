@@ -1,6 +1,5 @@
 """Serving and receiving uploaded files."""
 
-import mimetypes
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -23,11 +22,13 @@ from .base import (
 from .media import (
     ALLOWED_IMAGE_EXTENSIONS,
     ALLOWED_UPLOAD_EXTENSIONS,
+    INLINE_CONTENT_TYPES,
     MediaStorageError,
     _cleanup_upload_target,
     _get_upload_root,
     _persist_upload_record,
     _resolve_upload_access_control,
+    _safe_content_type,
     _use_s3_uploads,
     _with_cache_headers,
     _with_private_headers,
@@ -45,31 +46,22 @@ def serve_uploaded_file(filename):
         return jsonify({"error": "File not found."}), 404
 
     access = _resolve_upload_access_control(safe_name)
-    with_headers = _with_cache_headers if access and access.get("public") else _with_private_headers
-    if access:
-        role = session.get("role")
-        requester_id = session.get("user_id")
-        if access.get("public"):
-            pass
-        elif access.get("admin_only"):
-            if role != "admin":
-                return jsonify({"error": "File not found."}), 404
-        else:
-            owner_client_id = access.get("client_id")
-            if not (
-                role == "admin"
-                or (role == "user" and requester_id == owner_client_id)
-            ):
-                return jsonify({"error": "File not found."}), 404
+    with_headers = _with_cache_headers if access.get("public") else _with_private_headers
+    role = session.get("role")
+    owner_id = access.get("client_id")
+    is_owner = role == "user" and owner_id is not None and session.get("user_id") == owner_id
+    if not (access.get("public") or role == "admin" or is_owner):
+        return jsonify({"error": "File not found."}), 404
 
     stored = StoredUpload.query.filter_by(filename=safe_name).one_or_none()
     if stored:
+        content_type = _safe_content_type(safe_name, stored.content_type)
         return with_headers(
             send_file(
                 BytesIO(stored.data),
-                mimetype=stored.content_type or "application/octet-stream",
+                mimetype=content_type,
                 download_name=safe_name,
-                as_attachment=False,
+                as_attachment=content_type not in INLINE_CONTENT_TYPES,
             )
         )
 
@@ -83,11 +75,11 @@ def serve_uploaded_file(filename):
     if not target_resolved.is_file():
         return jsonify({"error": "File not found."}), 404
 
+    content_type = _safe_content_type(safe_name)
     # Backfill locally stored uploads into the database so future deployments keep them.
     try:
         payload = target_resolved.read_bytes()
-        guessed_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
-        if _persist_upload_record(safe_name, payload, guessed_type):
+        if _persist_upload_record(safe_name, payload, content_type):
             db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
@@ -95,7 +87,14 @@ def serve_uploaded_file(filename):
     except OSError:
         current_app.logger.warning("Unable to read upload %s for persistence.", safe_name)
 
-    return with_headers(send_from_directory(str(upload_dir), safe_name, as_attachment=False))
+    return with_headers(
+        send_from_directory(
+            str(upload_dir),
+            safe_name,
+            mimetype=content_type,
+            as_attachment=content_type not in INLINE_CONTENT_TYPES,
+        )
+    )
 
 
 @api_bp.route("/api/admin/uploads/<path:filename>/download", methods=["GET"])
@@ -117,7 +116,7 @@ def admin_download_file(filename):
     if stored:
         return send_file(
             BytesIO(stored.data),
-            mimetype=stored.content_type or "application/octet-stream",
+            mimetype=_safe_content_type(safe_name, stored.content_type),
             download_name=safe_name,
             as_attachment=True,
         )

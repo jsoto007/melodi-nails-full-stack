@@ -36,7 +36,7 @@ def admin_update_hourly_rate():
     if hourly_rate_cents <= 0:
         return jsonify({"error": "hourly_rate_cents must be greater than zero."}), 400
 
-    setting = upsert_json_setting(
+    upsert_json_setting(
         HOURLY_RATE_SETTING_KEY,
         hourly_rate_cents,
         description="Studio billing hourly rate in cents."
@@ -162,7 +162,7 @@ def admin_update_session_option(option_id):
             return jsonify({"error": "price_cents must be zero or greater."}), 400
         option.price_cents = price_cents
     if is_active is not None:
-        option.is_active = bool(is_active)
+        option.is_active = parse_bool(is_active)
 
     admin: AdminAccount = g.current_admin
     try:
@@ -212,8 +212,10 @@ def admin_update_booking_fee():
         return jsonify({"error": "booking_fee_percent must be a whole number."}), 400
     if percent < MINIMUM_BOOKING_FEE_PERCENT:
         return jsonify({"error": f"booking_fee_percent must be at least {MINIMUM_BOOKING_FEE_PERCENT}%."}), 400
+    if percent > 100:
+        return jsonify({"error": "booking_fee_percent cannot be more than 100%."}), 400
 
-    setting = upsert_json_setting(
+    upsert_json_setting(
         BOOKING_FEE_SETTING_KEY,
         percent,
         description="Percentage of a session price collected when booking.",

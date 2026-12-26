@@ -12,7 +12,7 @@ from ..emails import send_booking_confirmation_email, send_internal_booking_noti
 from ..extensions import limiter
 from ..models import AppointmentAsset, ClientAccount, SessionOption, TattooAppointment
 from .auth import _issue_email_verification_token
-from .base import PASSWORD_MIN_LENGTH, _stripe_payments_active, api_bp, get_current_user, parse_bool
+from .base import PASSWORD_MIN_LENGTH, _clean_inspiration_images, _stripe_payments_active, api_bp, get_current_user, parse_bool
 from .catalog import calculate_booking_fee_amount, calculate_session_price_cents, load_booking_fee_percent
 from .checkout import (
     SLOT_CHECK_FAILED_MESSAGE,
@@ -22,7 +22,6 @@ from .checkout import (
 )
 from .scheduling import (
     DEFAULT_SLOT_INTERVAL_MINUTES,
-    INDEX_TO_DAY,
     MINIMUM_APPOINTMENT_DURATION_MINUTES,
     _lock_booking_day,
     _minimum_duration_for_weekday,
@@ -55,13 +54,11 @@ def create_appointment():
     contact_email_override = (payload.get("contact_email") or "").strip()
     contact_phone_override = (payload.get("contact_phone") or "").strip() or None
 
-    inspiration_urls = payload.get("inspiration_urls") or []
     description = (payload.get("notes") or payload.get("description") or "").strip()
 
-    if inspiration_urls and not isinstance(inspiration_urls, list):
-        errors.append({"field": "inspiration_urls", "message": "Inspiration URLs must be a list of strings."})
-    else:
-        inspiration_urls = [url for url in inspiration_urls if isinstance(url, str) and url.strip()]
+    inspiration_urls, inspiration_error = _clean_inspiration_images(payload.get("inspiration_urls"))
+    if inspiration_error:
+        errors.append({"field": "inspiration_urls", "message": inspiration_error})
 
     if client_account_id:
         # Only the signed-in customer may book as an existing account.
@@ -84,12 +81,10 @@ def create_appointment():
 
     booking_hours_map = None
     booking_minimum_duration = MINIMUM_APPOINTMENT_DURATION_MINUTES
-    booking_day_label = None
     if scheduled_start:
         booking_hours_map = fetch_working_hours_map()
         booking_weekday = scheduled_start.date().weekday()
         booking_minimum_duration = _minimum_duration_for_weekday(booking_weekday, hours_map=booking_hours_map)
-        booking_day_label = INDEX_TO_DAY.get(booking_weekday, "this day").capitalize()
 
     session_option_id = payload.get("session_option_id")
     session_option = None
@@ -221,12 +216,6 @@ def create_appointment():
 
     if errors:
         return jsonify({"errors": errors}), 400
-
-    payment_note = (
-        f"{session_option.name or 'Nail appointment'} - full payment"
-        if pay_full_amount
-        else f"{session_option.name or 'Nail appointment'} - {booking_fee_percent}% deposit"
-    )
 
     if requires_payment:
         return jsonify({"error": "Use /api/payments/stripe/initiate to book paid appointments."}), 400

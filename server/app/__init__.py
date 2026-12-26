@@ -4,8 +4,9 @@ from pathlib import Path
 import click
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
-from flask_migrate import Migrate
+from flask_migrate import Migrate, stamp
 from dotenv import load_dotenv
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from werkzeug.exceptions import InternalServerError
@@ -129,6 +130,15 @@ def create_app():
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 
+    @app.after_request
+    def _security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if app.config.get("SESSION_COOKIE_SECURE"):
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        return response
+
     def _serve_client_asset(path: str):
         static_dir = app.static_folder
         if not static_dir:
@@ -193,6 +203,19 @@ def create_app():
             return response
 
         return error
+
+    @app.cli.command("init-db")
+    def init_db():
+        """Create every table in an empty database and mark all migrations as applied.
+
+        The migrations start from tables that already exist, so they cannot build a
+        database from nothing.
+        """
+        if sa_inspect(db.engine).get_table_names():
+            raise click.ClickException("The database already has tables. Run `flask --app wsgi db upgrade` instead.")
+        db.create_all()
+        stamp(directory=MIGRATIONS_DIR)
+        click.echo("Created all tables.")
 
     @app.cli.command("optimize-uploads")
     @click.option("--max-edge", default=1600, show_default=True, type=int, help="Maximum image edge (px) when optimizing.")

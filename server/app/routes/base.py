@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import re
 import secrets
 from functools import wraps
 
@@ -17,6 +18,9 @@ from ..models import AdminAccount, AdminActivityLog, ClientAccount, SystemSettin
 api_bp = Blueprint("api", __name__)
 UPLOAD_RATE_LIMIT_MESSAGE = "Too many uploads. Please wait a moment and try again."
 PASSWORD_MIN_LENGTH = 8
+CLIENT_ROLES = ("user", "staff", "vip")
+MAX_INSPIRATION_IMAGES = 10
+INSPIRATION_IMAGE_PATTERN = re.compile(r"data:image/(png|jpe?g|webp|heic|heif);base64,", re.IGNORECASE)
 CSRF_EXEMPT_ENDPOINTS = {
     "api.auth_login",
     "api.auth_register",
@@ -47,6 +51,24 @@ def parse_bool(value, default=False):
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in {"1", "true", "t", "yes", "y"}
+
+
+def _clean_inspiration_images(values) -> tuple[list[str], str | None]:
+    """The photos sent with a booking, or an error message.
+
+    Only embedded images: a link could point at another customer's private file, or
+    make the studio's browser open a page of the sender's choice.
+    """
+    if not values:
+        return [], None
+    if not isinstance(values, list):
+        return [], "Inspiration URLs must be a list."
+    images = [value.strip() for value in values if isinstance(value, str) and value.strip()]
+    if len(images) > MAX_INSPIRATION_IMAGES:
+        return [], f"Attach at most {MAX_INSPIRATION_IMAGES} images."
+    if not all(INSPIRATION_IMAGE_PATTERN.match(value) for value in images):
+        return [], "Inspiration images must be PNG, JPG, WEBP, HEIC or HEIF files."
+    return images, None
 
 
 def set_session(role: str, identifier: int):
@@ -156,6 +178,16 @@ def enforce_csrf_protection():
     header_token = request.headers.get("X-CSRF-Token")
     if not token or not header_token or not hmac.compare_digest(token, header_token):
         return jsonify({"error": "Invalid or missing CSRF token."}), 400
+
+
+@api_bp.before_app_request
+def require_json_object():
+    """Every endpoint reads fields from an object; a bare list or string would crash it."""
+    if request.endpoint == "api.stripe_webhook" or not request.is_json:
+        return
+    payload = request.get_json(silent=True)
+    if payload is not None and not isinstance(payload, dict):
+        return jsonify({"error": "The request body must be a JSON object."}), 400
 
 
 @api_bp.errorhandler(RequestEntityTooLarge)

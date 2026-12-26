@@ -9,11 +9,12 @@ import os
 from datetime import datetime, timedelta
 
 import pytest
+from alembic.script import ScriptDirectory
 from flask_migrate import stamp
 from sqlalchemy import inspect, text
 
 
-from app import create_app  # noqa: E402
+from app import MIGRATIONS_DIR, create_app  # noqa: E402
 from app.config import db  # noqa: E402
 from app.models import SessionOption  # noqa: E402
 
@@ -99,7 +100,9 @@ def test_pending_migration_is_applied_before_first_request(app, monkeypatch):
     with app.app_context():
         for table in AFFECTED_TABLES:
             assert set(DROPPED_COLUMNS) <= _columns(table)
-        assert db.session.execute(text("SELECT version_num FROM alembic_version")).scalar() == "c2d9e4a1f7b3"
+        assert db.session.execute(text("SELECT version_num FROM alembic_version")).scalar() == ScriptDirectory(
+            MIGRATIONS_DIR
+        ).get_current_head()
 
 
 def test_missing_columns_are_added_when_database_was_never_stamped(app, monkeypatch):

@@ -18,10 +18,9 @@ from ..models import (
     BookingDraft,
     BookingDraftSessionOption,
     ClientAccount,
-    SessionOption,
     TattooAppointment,
 )
-from .base import _payment_currency, _stripe_payments_active
+from .base import _stripe_payments_active
 from .catalog import (
     _session_options_label,
     _session_options_total_duration,
@@ -204,7 +203,7 @@ def _fulfill_booking_draft(
                 discount_percent=0,
             )
         ]
-    session_option = SessionOption.query.get(draft.session_option_id)
+    session_option = draft.session_option  # None when the studio deleted the service meanwhile
     total_duration_minutes = _session_options_total_duration(draft_items)
     contact_name = f"{draft.first_name} {draft.last_name}".strip()
     booked_minutes = total_duration_minutes or (session_option.duration_minutes if session_option else None)
@@ -303,99 +302,6 @@ def generate_reference_code():
         if not TattooAppointment.query.filter_by(reference_code=candidate).first():
             return candidate
     return f"{prefix}-{int(datetime.utcnow().timestamp())}"
-
-
-def sync_checkout_payment_for_appointment(
-    appointment: TattooAppointment,
-    checkout_session_id: str | None,
-    *,
-    checkout_session: dict | None = None,
-):
-    if not appointment or not checkout_session_id:
-        raise StripePaymentError("Stripe session is required.")
-
-    existing_payment = next(
-        (
-            payment
-            for payment in (appointment.payments or [])
-            if payment.provider == "stripe" and payment.provider_payment_id == checkout_session_id
-        ),
-        None,
-    )
-
-    if existing_payment and existing_payment.status == "paid":
-        if appointment.status == "awaiting_payment":
-            appointment.status = "pending"
-        return existing_payment
-
-    checkout = checkout_session or _stripe_client().checkout.Session.retrieve(checkout_session_id)
-    if str(checkout.get("client_reference_id") or "") != str(appointment.id):
-        raise StripePaymentError("Stripe session does not match this appointment.")
-
-    payment_intent_id = checkout.get("payment_intent")
-    payment_intent = _stripe_client().PaymentIntent.retrieve(payment_intent_id) if payment_intent_id else None
-    payment_intent_status = _stripe_get(payment_intent, "status") if payment_intent else None
-    checkout_payment_status = (checkout.get("payment_status") or "").lower()
-    checkout_status = (checkout.get("status") or "").lower()
-
-    if checkout_payment_status != "paid" and payment_intent_status != "succeeded":
-        if checkout_status == "expired" or payment_intent_status in {"canceled", "requires_payment_method"}:
-            if existing_payment:
-                existing_payment.status = "failed"
-            if appointment.status == "awaiting_payment":
-                appointment.status = "payment_expired" if checkout_status == "expired" else "payment_failed"
-            raise StripePaymentTerminalError("Stripe payment was not completed.")
-        raise StripePaymentPendingError("Stripe payment is still processing.")
-
-    amount_total = int(checkout.get("amount_total") or 0)
-    receipt_url = None
-    charges_container = _stripe_get(payment_intent, "charges")
-    charges = _stripe_get(charges_container, "data", []) or []
-    if charges:
-        first_charge = charges[0]
-        receipt_url = _stripe_get(first_charge, "receipt_url")
-
-    if not existing_payment:
-        existing_payment = AppointmentPayment(
-            appointment=appointment,
-            provider="stripe",
-            provider_payment_id=checkout_session_id,
-            status="paid",
-            amount_cents=amount_total,
-            currency=(checkout.get("currency") or _payment_currency()).upper(),
-            receipt_url=receipt_url,
-            note="Stripe Checkout payment",
-        )
-        db.session.add(existing_payment)
-    else:
-        existing_payment.status = "paid"
-        existing_payment.amount_cents = amount_total or existing_payment.amount_cents
-        existing_payment.currency = (checkout.get("currency") or existing_payment.currency or _payment_currency()).upper()
-        existing_payment.receipt_url = receipt_url or existing_payment.receipt_url
-        existing_payment.note = existing_payment.note or "Stripe Checkout payment"
-
-    if appointment.status == "awaiting_payment":
-        appointment.status = "pending"
-
-    return existing_payment
-
-
-def _load_appointment_for_payment(appointment_id: int | str | None):
-    if appointment_id in {None, ""}:
-        return None
-    try:
-        normalized_id = int(appointment_id)
-    except (TypeError, ValueError):
-        return None
-    return TattooAppointment.query.options(
-        joinedload(TattooAppointment.client),
-        joinedload(TattooAppointment.assigned_admin),
-        joinedload(TattooAppointment.assets).joinedload(AppointmentAsset.admin_uploader),
-        joinedload(TattooAppointment.assets).joinedload(AppointmentAsset.client_uploader),
-        joinedload(TattooAppointment.payments),
-        joinedload(TattooAppointment.session_option),
-        joinedload(TattooAppointment.session_option_items),
-    ).get(normalized_id)
 
 
 def _notify_for_paid_appointment(appointment: TattooAppointment, payment: AppointmentPayment):

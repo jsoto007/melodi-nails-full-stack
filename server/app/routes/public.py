@@ -3,7 +3,7 @@
 import math
 from datetime import date
 
-from flask import jsonify, request
+from flask import jsonify, request, session
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
@@ -23,7 +23,6 @@ from .catalog import (
 from .scheduling import (
     BOOKING_TURNAROUND_MINUTES,
     DEFAULT_SLOT_INTERVAL_MINUTES,
-    INDEX_TO_DAY,
     MINIMUM_APPOINTMENT_DURATION_MINUTES,
     _minimum_duration_for_weekday,
     build_available_slots,
@@ -32,7 +31,7 @@ from .scheduling import (
     fetch_working_hours_json,
     fetch_working_hours_map,
 )
-from .serializers import serialize_category, serialize_gallery_item, serialize_session_option
+from .serializers import serialize_category, serialize_gallery_item, serialize_public_gallery_item, serialize_session_option
 
 
 @api_bp.route("/api/gallery/categories", methods=["GET"])
@@ -76,11 +75,12 @@ def list_gallery():
         .all()
     )
 
+    serialize_item = serialize_gallery_item if session.get("role") == "admin" else serialize_public_gallery_item
     total_pages = math.ceil(total / per_page) if per_page else 1
 
     return jsonify(
         {
-            "items": [serialize_gallery_item(item) for item in items],
+            "items": [serialize_item(item) for item in items],
             "meta": {
                 "page": page,
                 "per_page": per_page,
@@ -183,7 +183,6 @@ def public_availability_slots():
     working_hours_map = fetch_working_hours_map()
     weekday = target_date.weekday()
     day_minimum = _minimum_duration_for_weekday(weekday, hours_map=working_hours_map)
-    day_label = INDEX_TO_DAY.get(weekday, "this day").capitalize()
 
     duration_minutes = None
     if session_options:

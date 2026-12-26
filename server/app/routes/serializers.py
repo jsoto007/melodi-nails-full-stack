@@ -27,6 +27,13 @@ def serialize_admin(admin):
     }
 
 
+def serialize_admin_contact(admin):
+    """What customers may see about the staff member handling their booking."""
+    if not admin:
+        return None
+    return {"id": admin.id, "name": admin.name, "email": admin.email}
+
+
 def serialize_category(category):
     return {
         "id": category.id,
@@ -36,6 +43,10 @@ def serialize_category(category):
         "created_at": category.created_at.isoformat() if category.created_at else None,
         "updated_at": category.updated_at.isoformat() if category.updated_at else None,
     }
+
+
+def serialize_public_gallery_item(item):
+    return {key: value for key, value in serialize_gallery_item(item).items() if key != "uploaded_by"}
 
 
 def serialize_gallery_item(item):
@@ -89,7 +100,7 @@ def _save_client_preferences(user: ClientAccount, updates: dict) -> dict:
     key = _client_preferences_key(user.id)
     current = _load_client_preferences(user)
     merged = {**current, **{k: bool(v) for k, v in updates.items() if k in DEFAULT_PREFERENCES}}
-    setting = upsert_json_setting(
+    upsert_json_setting(
         key,
         merged,
         description=f"Client preferences for user {user.id}",
@@ -147,7 +158,9 @@ def _serialize_asset_file_url(asset: AppointmentAsset):
     return raw_url
 
 
-def serialize_appointment(appointment, *, include_assets=True):
+def serialize_appointment(appointment, *, include_assets=True, for_admin=False):
+    """Hides what the studio marked private unless ``for_admin`` is set."""
+    admin_json = serialize_admin if for_admin else serialize_admin_contact
     client = appointment.client
     assigned_admin = appointment.assigned_admin
     session_option_data = serialize_session_option(appointment.session_option) if appointment.session_option else None
@@ -188,7 +201,7 @@ def serialize_appointment(appointment, *, include_assets=True):
                 "note_text": asset.note_text,
                 "is_visible_to_client": asset.is_visible_to_client,
                 "created_at": asset.created_at.isoformat() if asset.created_at else None,
-                "uploaded_by_admin": serialize_admin(asset.admin_uploader) if asset.admin_uploader else None,
+                "uploaded_by_admin": admin_json(asset.admin_uploader),
                 "uploaded_by_client": {
                     "id": asset.client_uploader.id,
                     "display_name": asset.client_uploader.display_name,
@@ -198,6 +211,7 @@ def serialize_appointment(appointment, *, include_assets=True):
                 else None,
             }
             for asset in appointment.assets
+            if for_admin or asset.is_visible_to_client or asset.uploaded_by_client_id
         ]
     return {
         "id": appointment.id,
@@ -250,7 +264,7 @@ def serialize_appointment(appointment, *, include_assets=True):
             "phone": appointment.guest_phone,
             "is_guest": True,
         },
-        "assigned_admin": serialize_admin(assigned_admin) if assigned_admin else None,
+        "assigned_admin": admin_json(assigned_admin),
         "assets": assets,
         "pricing": {
             "hourly_rate_cents": load_hourly_rate_cents(),
@@ -319,7 +333,7 @@ def serialize_visible_asset(asset: AppointmentAsset):
         "created_at": asset.created_at.isoformat() if asset.created_at else None,
         "source": "studio",
         "appointment_reference": appointment_ref,
-        "uploaded_by_admin": serialize_admin(asset.admin_uploader) if asset.admin_uploader else None,
+        "uploaded_by_admin": serialize_admin_contact(asset.admin_uploader),
     }
 
 

@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..config import db
 from ..models import AdminAccount, ClientAccount, UserNotification
-from .base import admin_required, api_bp, log_admin_activity, parse_bool
+from .base import CLIENT_ROLES, admin_required, api_bp, log_admin_activity, parse_bool
 from .serializers import serialize_admin, serialize_notification, serialize_user_profile
 
 
@@ -28,6 +28,8 @@ def admin_update_user_role(user_id):
     new_role = (payload.get("role") or "").strip().lower()
     if not new_role:
         return jsonify({"error": "Role is required."}), 400
+    if new_role not in CLIENT_ROLES:
+        return jsonify({"error": f"Role must be one of: {', '.join(CLIENT_ROLES)}."}), 400
 
     user = ClientAccount.query.get_or_404(user_id)
     previous_role = user.role

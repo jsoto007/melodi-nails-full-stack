@@ -13,7 +13,14 @@ from werkzeug.utils import secure_filename
 from ..config import db
 from ..emails import send_password_changed_email
 from ..extensions import limiter
-from ..models import AppointmentAsset, ClientAccount, ClientDocument, TattooAppointment, UserNotification
+from ..models import (
+    AdminAccount,
+    AppointmentAsset,
+    ClientAccount,
+    ClientDocument,
+    TattooAppointment,
+    UserNotification,
+)
 from .base import (
     PASSWORD_MIN_LENGTH,
     UPLOAD_RATE_LIMIT_MESSAGE,
@@ -140,16 +147,21 @@ def update_account_profile():
         phone = (payload.get("phone") or "").strip()
         user.phone = phone or None
     if "email" in payload:
-        email_value = (payload.get("email") or "").strip()
-        if email_value:
+        email_value = (payload.get("email") or "").strip().lower()
+        if not email_value:
+            # They sign in with it, and reminders and password resets go there.
+            return jsonify({"error": "Email is required."}), 400
+        if email_value != (user.email or "").lower():
             conflict = (
-                ClientAccount.query.filter(func.lower(ClientAccount.email) == email_value.lower())
+                ClientAccount.query.filter(func.lower(ClientAccount.email) == email_value)
                 .filter(ClientAccount.id != user.id)
                 .first()
+                or AdminAccount.query.filter(func.lower(AdminAccount.email) == email_value).first()
             )
             if conflict:
                 return jsonify({"error": "Email already in use."}), 400
-        user.email = email_value or None
+            user.email = email_value
+            user.email_verified_at = None  # only the old address was verified
 
     try:
         db.session.commit()
