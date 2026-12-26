@@ -202,7 +202,7 @@ def create_app():
         Useful to shrink legacy assets after deploying image optimization.
         """
         from .models import StoredUpload
-        from .routes import _get_upload_root, _optimize_image_bytes
+        from .routes.media import _get_upload_root, _optimize_image_bytes
 
         upload_dir = _get_upload_root()
         optimized = 0

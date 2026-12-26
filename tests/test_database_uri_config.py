@@ -7,12 +7,10 @@ variable stops startup, except for an explicit local development run.
 These tests call the config helpers directly instead of create_app(), because
 create_app() runs load_dotenv() and could pick up a developer's real .env.
 """
-import sys
 
 import pytest
 from flask import Flask
 
-sys.path.insert(0, "./server")
 
 from app import config  # noqa: E402
 

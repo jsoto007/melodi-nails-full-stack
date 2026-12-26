@@ -1,6 +1,5 @@
 """Outage handling, session secrets, account safety and checkout slot holds."""
 import os
-import sys
 import threading
 from datetime import datetime, timedelta
 
@@ -9,9 +8,6 @@ import stripe
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
-sys.path.insert(0, "./server")
-# Importing the package builds an app; keep that off whatever database .env names.
-os.environ.setdefault("DATABASE_URI", "sqlite+pysqlite:///:memory:")
 
 from app import create_app, schema_sync
 from app.config import DEFAULT_DEV_SECRET_KEY, db
@@ -129,7 +125,7 @@ def test_render_uses_secure_cookies_real_client_ip_and_https_urls(monkeypatch):
     from flask import request
 
     from app.emails.base import client_base_url
-    from app.routes import _public_client_base_url
+    from app.routes.checkout import _public_client_base_url
 
     _env(monkeypatch)
     monkeypatch.setenv("RENDER", "true")
@@ -171,7 +167,7 @@ def test_forwarded_headers_are_ignored_off_render(app):
 
 
 def test_identity_values_survive_the_secret_key_rotation(app):
-    from app.routes import IDENTITY_ENCRYPTION_PREFIX, _fernet_from_secret, decrypt_identity_value
+    from app.routes.media import IDENTITY_ENCRYPTION_PREFIX, _fernet_from_secret, decrypt_identity_value
 
     token = _fernet_from_secret(DEFAULT_DEV_SECRET_KEY).encrypt(b"/api/uploads/id.png").decode()
     app.config["SECRET_KEY"] = "rotated"
@@ -281,8 +277,8 @@ def fake_stripe(monkeypatch):
             number = len(state["created"])
         return {"id": f"cs_{number}", "client_secret": f"secret_{number}"}
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.create", create)
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.expire", lambda sid: state["expired"].append(sid))
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.create", create)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.expire", lambda sid: state["expired"].append(sid))
     return state
 
 
@@ -352,7 +348,7 @@ def test_failed_checkout_releases_the_slot_and_hides_stripe_errors(app, client, 
     def fail(**kwargs):
         raise stripe.error.AuthenticationError("Invalid API Key provided: sk_live_xx")
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.create", fail)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.create", fail)
     response = _initiate(client, option_id, "ana@example.com", start)
     assert response.status_code == 503
     assert "API Key" not in response.get_data(as_text=True)
@@ -364,15 +360,15 @@ def _pay(browser, monkeypatch, draft):
         "id": draft.stripe_session_id, "payment_status": "paid", "status": "complete",
         "amount_total": draft.amount_cents, "currency": "usd", "metadata": {"booking_draft_id": draft.id},
     }
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.retrieve", lambda sid: checkout)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.retrieve", lambda sid: checkout)
     return browser.post("/api/payments/stripe/verify-session", json={"session_id": checkout["id"]}, headers=CSRF)
 
 
 def test_paid_booking_is_kept_and_flagged_when_the_slot_was_taken(app, fake_stripe, monkeypatch):
     sent = []
-    monkeypatch.setattr("app.routes.send_booking_confirmation_email", lambda *a, **k: True)
+    monkeypatch.setattr("app.routes.checkout.send_booking_confirmation_email", lambda *a, **k: True)
     monkeypatch.setattr(
-        "app.routes.send_internal_booking_notification", lambda *a, **k: sent.append(k["schedule_conflict"])
+        "app.routes.checkout.send_internal_booking_notification", lambda *a, **k: sent.append(k["schedule_conflict"])
     )
     option_id, start = _paid_service(), _start()
     ana, bea = _browser(app), _browser(app)
@@ -410,8 +406,8 @@ def _refuse_to_expire(monkeypatch, status):
     def expire(session_id):
         raise stripe.error.InvalidRequestError("Only open sessions can be expired.", None)
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.expire", expire)
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.retrieve", lambda sid: {"id": sid, "status": status})
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.expire", expire)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.retrieve", lambda sid: {"id": sid, "status": status})
 
 
 def test_paid_but_unbooked_checkout_is_never_charged_again(app, fake_stripe, monkeypatch):
@@ -439,7 +435,7 @@ def test_unknown_previous_payment_stops_a_new_checkout(app, fake_stripe, monkeyp
     def unreachable(session_id):
         raise stripe.error.APIConnectionError("down")
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.expire", unreachable)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.expire", unreachable)
     assert _initiate(ana, option_id, "ana@example.com", start).status_code == 503
     assert len(fake_stripe["created"]) == 1
 
@@ -475,8 +471,8 @@ def test_checkout_unknown_to_stripe_does_not_lock_the_customer_out(app, fake_str
     def missing(session_id):
         raise stripe.error.InvalidRequestError("No such checkout.session", None, code="resource_missing")
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.expire", missing)
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.retrieve", missing)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.expire", missing)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.retrieve", missing)
     assert _initiate(ana, option_id, "ana@example.com", start).status_code == 200
 
 
@@ -489,10 +485,10 @@ def test_failed_bank_payment_can_be_retried_but_a_pending_one_cannot(
     _initiate(ana, option_id, "ana@example.com", start)
     _refuse_to_expire(monkeypatch, "complete")
     monkeypatch.setattr(
-        "app.routes.stripe.checkout.Session.retrieve",
+        "app.routes.checkout.stripe.checkout.Session.retrieve",
         lambda sid: {"id": sid, "status": "complete", "payment_status": "unpaid", "payment_intent": "pi_1"},
     )
-    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda pid: {"id": pid, "status": intent_status})
+    monkeypatch.setattr("app.routes.checkout.stripe.PaymentIntent.retrieve", lambda pid: {"id": pid, "status": intent_status})
     assert _initiate(ana, option_id, "ana@example.com", start).status_code == expected
 
 
@@ -506,11 +502,11 @@ def test_pending_bank_payment_keeps_the_slot_until_it_settles(app, client, fake_
         "id": "cs_1", "status": "complete", "payment_status": "unpaid", "payment_intent": "pi_1",
         "metadata": {"booking_draft_id": draft.id},
     }
-    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda pid: intent)
+    monkeypatch.setattr("app.routes.checkout.stripe.PaymentIntent.retrieve", lambda pid: intent)
 
     def webhook(kind):
         event = {"type": f"checkout.session.{kind}", "data": {"object": checkout}}
-        monkeypatch.setattr("app.routes.stripe.Webhook.construct_event", lambda *a, **k: event)
+        monkeypatch.setattr("app.routes.checkout.stripe.Webhook.construct_event", lambda *a, **k: event)
         response = client.post("/api/payments/stripe/webhook", data=b"{}", headers={"Stripe-Signature": "test"})
         assert response.status_code == 200
 
@@ -566,7 +562,7 @@ def test_checking_holds_never_loads_customer_photos(app, fake_stripe):
 
 
 def test_back_to_back_paid_bookings_are_not_a_conflict(app):
-    from app.routes import _paid_booking_conflicts
+    from app.routes.scheduling import _paid_booking_conflicts
 
     noon = _start(hour=12)
     db.session.add(TattooAppointment(
@@ -578,7 +574,7 @@ def test_back_to_back_paid_bookings_are_not_a_conflict(app):
 
 
 def test_studio_is_told_when_a_customer_is_paying_for_the_time(app, fake_stripe):
-    from app.routes import _admin_slot_unavailable_message
+    from app.routes.scheduling import _admin_slot_unavailable_message
 
     option_id, start = _paid_service(), _start()
     _initiate(_browser(app), option_id, "ana@example.com", start)
@@ -628,7 +624,7 @@ def test_every_booking_path_waits_for_the_day_lock(monkeypatch, fake_stripe):
     with app.app_context():
         db.drop_all()
         db.create_all()
-        from app.routes import _lock_booking_day
+        from app.routes.scheduling import _lock_booking_day
 
         option_id = _free_service()
         _lock_booking_day(start.date())

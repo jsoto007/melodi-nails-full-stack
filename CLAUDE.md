@@ -17,11 +17,10 @@
 ## Local safety
 
 - A local `.env` may point `DATABASE_URI` at a real Render database. Check
-  the host before running the server, seeds, migrations or the root
-  `test_api.py` / `test_app.py` scripts. Importing the `app` package runs
+  the host before running the server, seeds or migrations. Importing the `app` package runs
   `create_app()` (module-level `app = create_app()`), and that loads `.env`
   for every key not already set in the environment.
-- Real tests: `pytest test_schema_sync.py test_stripe_payment_flow.py
-  test_database_uri_config.py test_production_hardening.py`. They set `DATABASE_URI` to SQLite themselves.
-  Don't run a bare `pytest` from the repo root. It collects the scratch
-  `test_*.py` scripts, which reach the DB, localhost servers and R2.
+- Run the tests with plain `pytest` from the repo root. `tests/conftest.py` pins
+  an in-memory SQLite database and blanks every key that could reach a real
+  service. Set `TEST_POSTGRES_URI` to a LOCAL scratch database to also run the
+  PostgreSQL-only tests (locking, foreign keys, migrations).

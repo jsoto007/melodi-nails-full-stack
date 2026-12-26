@@ -6,14 +6,12 @@ These tests drop those columns again and check that the first request puts
 them back, for both an Alembic-managed database and a create_all-only one.
 """
 import os
-import sys
 from datetime import datetime, timedelta
 
 import pytest
 from flask_migrate import stamp
 from sqlalchemy import inspect, text
 
-sys.path.insert(0, "./server")
 
 from app import create_app  # noqa: E402
 from app.config import db  # noqa: E402
@@ -60,14 +58,14 @@ def _initiate_booking(app, monkeypatch):
     while start.weekday() == 6:
         start += timedelta(days=1)
     monkeypatch.setattr(
-        "app.routes.build_available_slots",
+        "app.routes.payments.build_available_slots",
         lambda target_date, duration_minutes, **kwargs: (
             [{"start": start, "end": start + timedelta(minutes=duration_minutes)}],
             {},
         ),
     )
     monkeypatch.setattr(
-        "app.routes.stripe.checkout.Session.create",
+        "app.routes.checkout.stripe.checkout.Session.create",
         lambda **kwargs: {"id": "cs_sync_123", "client_secret": "secret_sync"},
     )
 

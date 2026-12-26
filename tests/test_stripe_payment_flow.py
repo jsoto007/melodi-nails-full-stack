@@ -1,11 +1,9 @@
 import json
-import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, "./server")
 
 from app import create_app
 from app.config import db
@@ -131,8 +129,8 @@ def test_stripe_initiate_accepts_multiple_products(app, client, monkeypatch):
         captured_checkout.update(kwargs)
         return {"id": "cs_multi_123", "client_secret": "secret_multi"}
 
-    monkeypatch.setattr("app.routes.build_available_slots", fake_build_available_slots)
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.create", fake_checkout_create)
+    monkeypatch.setattr("app.routes.payments.build_available_slots", fake_build_available_slots)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.create", fake_checkout_create)
 
     response = client.post(
         "/api/payments/stripe/initiate",
@@ -206,7 +204,7 @@ def test_availability_uses_combined_multi_product_duration(app, client, monkeypa
         captured["duration_minutes"] = duration_minutes
         return ([{"start": slot_start, "end": slot_start + timedelta(minutes=duration_minutes)}], {})
 
-    monkeypatch.setattr("app.routes.build_available_slots", fake_build_available_slots)
+    monkeypatch.setattr("app.routes.public.build_available_slots", fake_build_available_slots)
 
     response = client.get(f"/api/availability?date={target_date.isoformat()}&session_option_ids={ids}")
 
@@ -271,14 +269,14 @@ def test_verify_session_fulfills_multi_product_draft(app, client, monkeypatch):
         charges=SimpleNamespace(data=[SimpleNamespace(receipt_url="https://stripe.test/receipt")]),
     )
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
-    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
+    monkeypatch.setattr("app.routes.checkout.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
     monkeypatch.setattr(
-        "app.routes.send_booking_confirmation_email",
+        "app.routes.checkout.send_booking_confirmation_email",
         lambda *args, **kwargs: notifications.__setitem__("client", notifications["client"] + 1) or True,
     )
     monkeypatch.setattr(
-        "app.routes.send_internal_booking_notification",
+        "app.routes.checkout.send_internal_booking_notification",
         lambda *args, **kwargs: notifications.__setitem__("internal", notifications["internal"] + 1) or True,
     )
 
@@ -329,14 +327,14 @@ def test_verify_session_accepts_succeeded_payment_intent_before_checkout_status_
         charges=SimpleNamespace(data=[SimpleNamespace(receipt_url="https://stripe.test/receipt")]),
     )
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
-    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
+    monkeypatch.setattr("app.routes.checkout.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
     monkeypatch.setattr(
-        "app.routes.send_booking_confirmation_email",
+        "app.routes.checkout.send_booking_confirmation_email",
         lambda *args, **kwargs: notifications.__setitem__("client", notifications["client"] + 1) or True,
     )
     monkeypatch.setattr(
-        "app.routes.send_internal_booking_notification",
+        "app.routes.checkout.send_internal_booking_notification",
         lambda *args, **kwargs: notifications.__setitem__("internal", notifications["internal"] + 1) or True,
     )
 
@@ -380,14 +378,14 @@ def test_stripe_webhook_finalizes_payment_once(app, client, monkeypatch):
         charges=SimpleNamespace(data=[SimpleNamespace(receipt_url="https://stripe.test/receipt")]),
     )
 
-    monkeypatch.setattr("app.routes.stripe.Webhook.construct_event", lambda payload, sig, secret: fake_event)
-    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
+    monkeypatch.setattr("app.routes.checkout.stripe.Webhook.construct_event", lambda payload, sig, secret: fake_event)
+    monkeypatch.setattr("app.routes.checkout.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
     monkeypatch.setattr(
-        "app.routes.send_booking_confirmation_email",
+        "app.routes.checkout.send_booking_confirmation_email",
         lambda *args, **kwargs: notifications.__setitem__("client", notifications["client"] + 1) or True,
     )
     monkeypatch.setattr(
-        "app.routes.send_internal_booking_notification",
+        "app.routes.checkout.send_internal_booking_notification",
         lambda *args, **kwargs: notifications.__setitem__("internal", notifications["internal"] + 1) or True,
     )
 
@@ -426,8 +424,8 @@ def test_verify_session_marks_failed_payment_as_not_booked(app, client, monkeypa
     }
     fake_payment_intent = FakeStripeObject(status="requires_payment_method", charges=SimpleNamespace(data=[]))
 
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
-    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
+    monkeypatch.setattr("app.routes.checkout.stripe.PaymentIntent.retrieve", lambda payment_intent_id: fake_payment_intent)
 
     response = client.post(
         "/api/payments/stripe/verify-session",
@@ -443,7 +441,7 @@ def test_verify_session_marks_failed_payment_as_not_booked(app, client, monkeypa
 
 
 def test_stale_awaiting_payment_hold_does_not_block_availability(app):
-    from app.routes import collect_blocked_intervals
+    from app.routes.scheduling import collect_blocked_intervals
 
     with app.app_context():
         appointment = _create_appointment()
@@ -460,7 +458,7 @@ def test_stale_awaiting_payment_hold_does_not_block_availability(app):
 
 
 def test_short_appointment_leaves_turnaround_buffer_before_next_slot(app):
-    from app.routes import build_available_slots, collect_blocked_intervals
+    from app.routes.scheduling import build_available_slots, collect_blocked_intervals
 
     with app.app_context():
         base_date = datetime.utcnow().date() + timedelta(days=1)
@@ -540,8 +538,8 @@ def test_stripe_initiate_discounts_addons_server_side(app, client, monkeypatch):
         captured_checkout.update(kwargs)
         return {"id": "cs_addon_123", "client_secret": "secret_addon"}
 
-    monkeypatch.setattr("app.routes.build_available_slots", fake_build_available_slots)
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.create", fake_checkout_create)
+    monkeypatch.setattr("app.routes.payments.build_available_slots", fake_build_available_slots)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.create", fake_checkout_create)
 
     response = client.post(
         "/api/payments/stripe/initiate",
@@ -580,13 +578,13 @@ def test_stripe_initiate_ignores_client_supplied_prices_for_addons(app, client, 
         scheduled_start = _future_weekday_start()
 
     monkeypatch.setattr(
-        "app.routes.build_available_slots",
+        "app.routes.payments.build_available_slots",
         lambda target_date, duration_minutes, **kwargs: (
             [{"start": scheduled_start, "end": scheduled_start + timedelta(minutes=duration_minutes)}], {}
         ),
     )
     monkeypatch.setattr(
-        "app.routes.stripe.checkout.Session.create",
+        "app.routes.checkout.stripe.checkout.Session.create",
         lambda **kwargs: captured_checkout.update(kwargs) or {"id": "cs_x", "client_secret": "s"},
     )
 
@@ -640,13 +638,13 @@ def test_stripe_initiate_without_addons_is_unchanged(app, client, monkeypatch):
         scheduled_start = _future_weekday_start()
 
     monkeypatch.setattr(
-        "app.routes.build_available_slots",
+        "app.routes.payments.build_available_slots",
         lambda target_date, duration_minutes, **kwargs: (
             [{"start": scheduled_start, "end": scheduled_start + timedelta(minutes=duration_minutes)}], {}
         ),
     )
     monkeypatch.setattr(
-        "app.routes.stripe.checkout.Session.create",
+        "app.routes.checkout.stripe.checkout.Session.create",
         lambda **kwargs: captured_checkout.update(kwargs) or {"id": "cs_x", "client_secret": "s"},
     )
 
@@ -683,10 +681,10 @@ def test_verify_session_copies_addon_discount_to_appointment(app, client, monkey
         "id": "cs_addon_v", "payment_status": "paid", "status": "complete", "payment_intent": "pi_v",
         "amount_total": 9050, "currency": "usd", "metadata": {"booking_draft_id": draft_id},
     }
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
-    monkeypatch.setattr("app.routes.stripe.PaymentIntent.retrieve", lambda pid: FakeStripeObject(status="succeeded", charges=SimpleNamespace(data=[])))
-    monkeypatch.setattr("app.routes.send_booking_confirmation_email", lambda *a, **k: True)
-    monkeypatch.setattr("app.routes.send_internal_booking_notification", lambda *a, **k: True)
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.retrieve", lambda session_id: fake_checkout)
+    monkeypatch.setattr("app.routes.checkout.stripe.PaymentIntent.retrieve", lambda pid: FakeStripeObject(status="succeeded", charges=SimpleNamespace(data=[])))
+    monkeypatch.setattr("app.routes.checkout.send_booking_confirmation_email", lambda *a, **k: True)
+    monkeypatch.setattr("app.routes.checkout.send_internal_booking_notification", lambda *a, **k: True)
 
     response = client.post("/api/payments/stripe/verify-session", json={"session_id": "cs_addon_v"}, headers=_set_csrf(client))
     assert response.status_code == 200
@@ -708,12 +706,12 @@ def test_stripe_initiate_rejects_stale_expected_amount(app, client, monkeypatch)
         manicure_id = manicure.id
         scheduled_start = _future_weekday_start()
     monkeypatch.setattr(
-        "app.routes.build_available_slots",
+        "app.routes.payments.build_available_slots",
         lambda target_date, duration_minutes, **kwargs: (
             [{"start": scheduled_start, "end": scheduled_start + timedelta(minutes=duration_minutes)}], {}
         ),
     )
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.create", lambda **kwargs: created.append(kwargs) or {"id": "cs", "client_secret": "s"})
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.create", lambda **kwargs: created.append(kwargs) or {"id": "cs", "client_secret": "s"})
 
     # Client believed the full price was $45 but the catalogue now says $50 -> refuse, no Stripe session.
     response = client.post(
@@ -749,12 +747,12 @@ def test_stripe_initiate_deposit_never_below_stripe_minimum(app, client, monkeyp
         cheap_id, tiny_id = cheap.id, tiny.id
         scheduled_start = _future_weekday_start()
     monkeypatch.setattr(
-        "app.routes.build_available_slots",
+        "app.routes.payments.build_available_slots",
         lambda target_date, duration_minutes, **kwargs: (
             [{"start": scheduled_start, "end": scheduled_start + timedelta(minutes=duration_minutes)}], {}
         ),
     )
-    monkeypatch.setattr("app.routes.stripe.checkout.Session.create", lambda **kwargs: created.append(kwargs) or {"id": "cs", "client_secret": "s"})
+    monkeypatch.setattr("app.routes.checkout.stripe.checkout.Session.create", lambda **kwargs: created.append(kwargs) or {"id": "cs", "client_secret": "s"})
 
     # total 200 + 45 = 245 -> 20% deposit = 49 -> floored to 50
     response = client.post(
