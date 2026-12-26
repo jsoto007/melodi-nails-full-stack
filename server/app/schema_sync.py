@@ -21,18 +21,20 @@ Behaviour:
   gunicorn workers; the others wait for the first one and then find nothing
   left to do.
 
-The sync never raises: a failure is logged loudly and the app keeps serving so
-an operator can run ``flask --app wsgi db upgrade`` manually.
+The sync never raises: a failure is logged loudly and the app keeps serving. It
+is retried after ``RETRY_SECONDS``, so a worker that started while the database
+was unreachable catches up once the database is back.
 """
 
 from __future__ import annotations
 
 import os
 import threading
+import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from flask import Flask
+from flask import Flask, request
 from flask_migrate import upgrade
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
@@ -44,6 +46,8 @@ from .config import db
 # locks are keyed by a 64-bit integer.
 SCHEMA_SYNC_LOCK_KEY = 0x4D454C4F4449  # "MELODI"
 
+RETRY_SECONDS = 60
+
 _TRUTHY = {"1", "true", "yes", "y", "on"}
 
 
@@ -52,23 +56,32 @@ def auto_migrate_enabled() -> bool:
 
 
 def register_schema_sync(app: Flask, migrations_dir: str) -> None:
-    """Run :func:`sync_schema` once per process, before the first request."""
+    """Run :func:`sync_schema` before the first API request, until it succeeds once.
+
+    Only API requests trigger it: the static site must not wait for the database.
+    """
     if not auto_migrate_enabled():
         app.logger.info("AUTO_MIGRATE is off; the database schema is managed manually.")
         return
 
-    state = {"done": False}
+    state = {"done": False, "retry_at": 0.0}
+
+    def _due() -> bool:
+        return not state["done"] and time.monotonic() >= state["retry_at"]
+
     guard = threading.Lock()
 
     @app.before_request
     def _sync_schema_once():
-        if state["done"]:
+        if not request.path.startswith("/api/") or not _due():
             return
         with guard:
-            if state["done"]:
+            if not _due():
                 return
-            state["done"] = True
-            sync_schema(app, migrations_dir)
+            if sync_schema(app, migrations_dir):
+                state["done"] = True
+            else:
+                state["retry_at"] = time.monotonic() + RETRY_SECONDS
 
 
 @contextmanager
@@ -92,8 +105,8 @@ def _schema_lock(engine: Engine) -> Iterator[None]:
         connection.close()
 
 
-def sync_schema(app: Flask, migrations_dir: str) -> None:
-    """Bring the database schema up to date with the models. Never raises."""
+def sync_schema(app: Flask, migrations_dir: str) -> bool:
+    """Bring the schema up to date with the models. Never raises; returns success."""
     try:
         engine = db.engine
         with _schema_lock(engine):
@@ -109,11 +122,14 @@ def sync_schema(app: Flask, migrations_dir: str) -> None:
                 added = add_missing_columns(engine)
                 if added:
                     app.logger.warning("Added missing columns: %s", ", ".join(added))
+        return True
     except Exception:  # noqa: BLE001 - startup must not die because of this
         app.logger.exception(
             "Automatic schema sync failed; the database may be behind the code. "
-            "Run `flask --app wsgi db upgrade` manually."
+            "Retrying in %s seconds; or run `flask --app wsgi db upgrade` manually.",
+            RETRY_SECONDS,
         )
+        return False
 
 
 def add_missing_columns(engine: Engine) -> list[str]:

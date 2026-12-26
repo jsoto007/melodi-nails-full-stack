@@ -8,6 +8,10 @@ from flask_sqlalchemy import SQLAlchemy
 
 _DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "melodi_nails_dev.db"
 _DEFAULT_POOL_RECYCLE_SECONDS = 600
+_DEFAULT_CONNECT_TIMEOUT_SECONDS = 10
+
+# Publicly known (it is in the repository), so it may never sign real sessions.
+DEFAULT_DEV_SECRET_KEY = "dev-secret-key"
 
 db = SQLAlchemy()
 
@@ -44,7 +48,20 @@ def _engine_defaults(app: Flask) -> Dict[str, Any]:
                     "Invalid SQLALCHEMY_POOL_TIMEOUT=%r. Falling back to driver default.",
                     timeout,
                 )
+    if app.config["SQLALCHEMY_DATABASE_URI"].startswith("postgres"):
+        # Without a limit, an unreachable database ties up every worker until the
+        # TCP timeout and takes the static pages down with it.
+        connect_args = dict(options.get("connect_args") or {})
+        connect_args.setdefault(
+            "connect_timeout", _int_from_env("DATABASE_CONNECT_TIMEOUT", _DEFAULT_CONNECT_TIMEOUT_SECONDS)
+        )
+        options["connect_args"] = connect_args
     return options
+
+
+def is_deployed(app: Flask) -> bool:
+    """True on a real deployment: Render sets RENDER; FLASK_ENV may be left unset there."""
+    return bool(os.getenv("RENDER")) or app.config.get("FLASK_ENV") == "production"
 
 
 def _resolve_database_uri(app: Flask) -> str:
@@ -88,30 +105,29 @@ def configure_app(app: Flask) -> SQLAlchemy:
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     app.config.setdefault("JSON_SORT_KEYS", False)
     app.config["FLASK_ENV"] = os.getenv("FLASK_ENV", "development")
-    app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-secret-key")
+    app.config["SECRET_KEY"] = (os.getenv("SECRET_KEY") or "").strip() or DEFAULT_DEV_SECRET_KEY
     app.config["IDENTITY_ENCRYPTION_KEY"] = os.getenv("IDENTITY_ENCRYPTION_KEY")
     app.secret_key = app.config["SECRET_KEY"]
 
-    if app.config["FLASK_ENV"] == "production" and app.config["SECRET_KEY"] == "dev-secret-key":
-        raise RuntimeError("SECRET_KEY must be configured in production environments.")
+    if is_deployed(app) and app.config["SECRET_KEY"] == DEFAULT_DEV_SECRET_KEY:
+        raise RuntimeError(
+            "SECRET_KEY must be configured on deployed environments: the default is public, "
+            "so anyone could forge an admin session."
+        )
 
-    app.config.setdefault("SESSION_COOKIE_HTTPONLY", True)
+    # Assign rather than setdefault(): Flask already defines these keys, so
+    # setdefault() silently keeps Flask's own (weaker) defaults.
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
     secure_env = os.getenv("SESSION_COOKIE_SECURE")
     if secure_env is None:
-        secure_cookie = app.config["FLASK_ENV"] == "production"
+        secure_cookie = is_deployed(app)
     else:
         secure_cookie = secure_env.lower() in {"1", "true", "yes"}
-    app.config.setdefault("SESSION_COOKIE_SECURE", secure_cookie)
+    app.config["SESSION_COOKIE_SECURE"] = secure_cookie
 
-    same_site_env = os.getenv("SESSION_COOKIE_SAMESITE")
-    if same_site_env:
-        same_site_value = same_site_env
-    elif app.config["FLASK_ENV"] == "production":
-        same_site_value = "Strict"
-    else:
-        same_site_value = "Lax"
-    app.config.setdefault("SESSION_COOKIE_SAMESITE", same_site_value)
-    app.config.setdefault("PERMANENT_SESSION_LIFETIME", timedelta(days=int(os.getenv("SESSION_LIFETIME_DAYS", "7"))))
+    # Lax, not Strict: customers come back from Stripe and from email links.
+    app.config["SESSION_COOKIE_SAMESITE"] = os.getenv("SESSION_COOKIE_SAMESITE") or "Lax"
+    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=_int_from_env("SESSION_LIFETIME_DAYS", 7))
 
     engine_options = _engine_defaults(app)
     app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
@@ -122,7 +138,9 @@ def configure_app(app: Flask) -> SQLAlchemy:
 
     # Upload size ceiling — can be overridden via .env
     max_upload_bytes = _int_from_env("R2_UPLOAD_MAX_BYTES", 10 * 1024 * 1024)
-    app.config.setdefault("MAX_CONTENT_LENGTH", max_upload_bytes)
+    # Booking photos travel as base64 inside JSON, a third larger than the file, so
+    # the request ceiling leaves room for that plus the rest of the form.
+    app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes * 4 // 3 + 1024 * 1024
 
     # Cloudflare R2 / S3-compatible storage
     # R2_* vars take precedence; UPLOADS_S3_* are kept for backwards compatibility.

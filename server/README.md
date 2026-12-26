@@ -1,6 +1,6 @@
-# Black Ink Tattoo API
+# Melodi Nails API
 
-Flask application factory that powers the BLACK INK TATTOO client with JSON endpoints, seeded demo data, and secure defaults.
+Flask application factory that powers the Melodi Nails client with JSON endpoints, seeded demo data, and secure defaults.
 
 ## Quickstart
 
@@ -38,6 +38,6 @@ Build the React client (`npm run build --prefix client`) so Flask can serve the 
 ### PostgreSQL 17
 
 - Install PostgreSQL 17 (for example, `brew install postgresql@17`) and start the service.
-- Create a development database (`createdb blackink_dev`) and point `DATABASE_URI` in `.env` to `postgresql+psycopg2://<user>:<password>@127.0.0.1:5432/blackink_dev`.
+- Create a development database (`createdb melodi_nails_dev`) and point `DATABASE_URI` in `.env` to `postgresql+psycopg2://<user>:<password>@127.0.0.1:5432/melodi_nails_dev`.
 - Pytest automatically rewires `DATABASE_URI` to an in-memory SQLite database to avoid touching shared data.
 - Run `pipenv run flask db upgrade` (or rely on `db.create_all()`), then execute `pipenv run python seed.py` to populate demo data.

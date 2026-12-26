@@ -22,6 +22,6 @@
   `create_app()` (module-level `app = create_app()`), and that loads `.env`
   for every key not already set in the environment.
 - Real tests: `pytest test_schema_sync.py test_stripe_payment_flow.py
-  test_database_uri_config.py`. They set `DATABASE_URI` to SQLite themselves.
+  test_database_uri_config.py test_production_hardening.py`. They set `DATABASE_URI` to SQLite themselves.
   Don't run a bare `pytest` from the repo root. It collects the scratch
   `test_*.py` scripts, which reach the DB, localhost servers and R2.
