@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import FadeIn from '../components/FadeIn.jsx';
 import SectionTitle from '../components/SectionTitle.jsx';
 import { useLanguage } from '../contexts/LanguageContext.jsx';
-import greenNails from '../assets/melodi/greenNails.jpg';
-import whiteNails from '../assets/melodi/whiteNails.jpg';
-import fullSet from '../assets/melodi/fullSet.jpg';
-import russianManicure from '../assets/melodi/russianManicure.png';
-import russianManicureTwo from '../assets/melodi/russianManicure2.jpg';
-import gelPedicure from '../assets/melodi/gelPedicure.jpg';
+import greenNails from '../assets/melodi/web/greenNails.webp';
+import whiteNails from '../assets/melodi/web/whiteNails.webp';
+import fullSet from '../assets/melodi/web/fullSet.webp';
+import russianManicure from '../assets/melodi/web/russianManicure.webp';
+import russianManicureTwo from '../assets/melodi/web/russianManicure2.webp';
+import gelPedicure from '../assets/melodi/web/gelPedicure.webp';
 
 const INSTAGRAM_URL =
   'https://www.instagram.com/_melodinails_?igsh=dWV5Y2VoOGd2dzI2&utm_source=qr';

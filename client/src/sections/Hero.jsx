@@ -2,11 +2,11 @@ import { useNavigate } from 'react-router-dom';
 import FadeIn from '../components/FadeIn.jsx';
 import Button from '../components/Button.jsx';
 import { useLanguage } from '../contexts/LanguageContext.jsx';
-import melodiShowingNails from '../assets/melodi/melodiShowingNails.JPG';
-import greenNails from '../assets/melodi/greenNails.jpg';
-import whiteNails from '../assets/melodi/whiteNails.jpg';
-import nailsWhiteBg from '../assets/melodi/nailsWhiteBg.jpg';
-import russianManicure2 from '../assets/melodi/russianManicure2.jpg';
+import melodiShowingNails from '../assets/melodi/web/melodiShowingNails.webp';
+import greenNails from '../assets/melodi/web/greenNails.webp';
+import whiteNails from '../assets/melodi/web/whiteNails.webp';
+import nailsWhiteBg from '../assets/melodi/web/nailsWhiteBg.webp';
+import russianManicure2 from '../assets/melodi/web/russianManicure2.webp';
 
 // Desktop: 3-column staggered layout — 5 images matching melodinails.com
 // `altKey` points at public.hero.images.<key> so alt text follows the language.

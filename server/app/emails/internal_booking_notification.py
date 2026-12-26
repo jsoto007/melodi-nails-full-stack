@@ -150,8 +150,13 @@ def send_internal_booking_notification(
     booking_fee_percent: int,
     pay_full_amount: bool,
     receipt_url: str | None = None,
+    schedule_conflict: bool = False,
 ) -> bool:
-    """Notify the internal inbox and include an invite for jsoto@sotodev.com."""
+    """Notify the internal inbox and include a calendar invite.
+
+    ``schedule_conflict`` flags a paid booking whose time overlaps another one, so
+    the studio can call the customer.
+    """
     brand = brand_name()
     reference = appointment.reference_code or f"Appointment #{appointment.id}"
     payments = getattr(appointment, "payments", None) or []
@@ -202,6 +207,17 @@ def send_internal_booking_notification(
         calendar_invite_data_uri = f"data:text/calendar;charset=utf-8,{quote(calendar_invite_text)}"
 
     header_text = "🔔 NEW APPOINTMENT BOOKED — this email shares the full details and includes a calendar invite for your records."
+    intro_html = (
+        "🔔 New appointment booked. This message notifies you of the booking details and includes a calendar invite."
+    )
+    subject = f"{brand} booking confirmed – {reference}"
+    if schedule_conflict:
+        header_text = (
+            "⚠️ TIME CONFLICT — this customer has PAID, but the time overlaps another appointment or a "
+            "blocked period. Please contact them to agree on a new time."
+        )
+        intro_html = f"<strong>{escape(header_text)}</strong>"
+        subject = f"⚠️ TIME CONFLICT – {brand} booking {reference}"
     text_lines = [header_text, "", *detail_lines]
     if attachments:
         text_lines.append("")
@@ -258,7 +274,7 @@ def send_internal_booking_notification(
         "</tr>"
         "<tr>"
         "<td style=\"padding:28px 32px;color:#0f172a;font-size:15px;line-height:1.6;\">"
-        "<p style=\"margin:0 0 12px 0;\">🔔 New appointment booked. This message notifies you of the booking details and includes a calendar invite.</p>"
+        f"<p style=\"margin:0 0 12px 0;\">{intro_html}</p>"
         "<table role=\"presentation\" cellspacing=\"0\" cellpadding=\"0\" border=\"0\" "
         "style=\"width:100%;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;\">"
         f"{detail_table}"
@@ -274,7 +290,7 @@ def send_internal_booking_notification(
     )
     return mailgun_send(
         to=internal_email,
-        subject=f"{brand} booking confirmed – {reference}",
+        subject=subject,
         text=text,
         html=html,
         tags=("appointments", "admin-notification"),

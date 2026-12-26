@@ -28,7 +28,10 @@ def client_base_url() -> str:
     base_url = current_app.config.get("CLIENT_BASE_URL")
     if base_url:
         return base_url.rstrip("/")
-    return (request.url_root or "").rstrip("/")
+    base_url = (request.url_root or "").rstrip("/")
+    if current_app.config.get("SESSION_COOKIE_SECURE") and base_url.startswith("http://"):
+        base_url = f"https://{base_url[len('http://'):]}"
+    return base_url
 
 
 def mailgun_send(

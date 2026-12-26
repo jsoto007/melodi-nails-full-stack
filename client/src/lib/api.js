@@ -77,6 +77,25 @@ function isCsrfErrorResponse(status, payload) {
   return message.toLowerCase().includes('csrf');
 }
 
+// Browsers report a dropped connection as an English "Failed to fetch".
+async function fetchOrExplain(url, init) {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    throw new Error(translate('common.errors.network'), { cause: error });
+  }
+}
+
+function errorDetail(status, payload) {
+  if (payload?.code === 'service_unavailable') return translate('common.errors.serviceUnavailable');
+  return (
+    payload?.error ||
+    (payload?.errors && payload.errors.length ? payload.errors[0]?.message : null) ||
+    translate('common.errors.requestFailed', undefined, { status })
+  );
+}
+
 async function request(path, options = {}, { _csrfRetried = false } = {}) {
   const url = BASE_URL ? buildUrl(path) : path;
   const headers = {
@@ -97,7 +116,7 @@ async function request(path, options = {}, { _csrfRetried = false } = {}) {
     }
   }
 
-  const response = await fetch(url, {
+  const response = await fetchOrExplain(url, {
     credentials: 'include',
     ...options,
     headers
@@ -117,10 +136,7 @@ async function request(path, options = {}, { _csrfRetried = false } = {}) {
   }
 
   if (!response.ok) {
-    const detail =
-      payload?.error ||
-      (payload?.errors && payload.errors.length ? payload.errors[0]?.message : null);
-    const error = new Error(detail || translate('common.errors.requestFailed', undefined, { status: response.status }));
+    const error = new Error(errorDetail(response.status, payload));
     error.status = response.status;
     error.body = payload;
 
@@ -191,7 +207,7 @@ export async function apiUpload(path, formData, { signal } = {}) {
   } catch (error) {
     // Ignore; the server will respond with an error if CSRF verification fails.
   }
-  const response = await fetch(url, {
+  const response = await fetchOrExplain(url, {
     method: 'POST',
     body: formData,
     credentials: 'include',
@@ -209,9 +225,7 @@ export async function apiUpload(path, formData, { signal } = {}) {
   }
 
   if (!response.ok) {
-    const detail =
-      payload?.error || (payload?.errors && payload.errors.length ? payload.errors[0]?.message : null);
-    const error = new Error(detail || translate('common.errors.requestFailed', undefined, { status: response.status }));
+    const error = new Error(errorDetail(response.status, payload));
     error.status = response.status;
     error.body = payload;
     throw error;

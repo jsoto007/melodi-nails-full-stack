@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useLanguage } from '../contexts/LanguageContext.jsx';
 import Button from './Button.jsx';
-import melodiLogo from '../assets/melodi/MNLogo.png';
+import melodiLogo from '../assets/melodi/web/MNLogo.webp';
 
 function IconCalendar(props) {
   return (

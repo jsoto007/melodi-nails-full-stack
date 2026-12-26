@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import FadeIn from '../components/FadeIn.jsx';
 import Button from '../components/Button.jsx';
 import Card from '../components/Card.jsx';
-import AppointmentTimePicker, { toDateInputValue } from '../components/AppointmentTimePicker.jsx';
+import AppointmentTimePicker from '../components/AppointmentTimePicker.jsx';
 import ServiceAccordionPicker, { discountedPriceCents } from '../components/ServiceAccordionPicker.jsx';
+import { useLanguage, useT } from '../contexts/LanguageContext.jsx';
 import { apiGet, apiPost } from '../lib/api.js';
+import { localizeService, localizedServiceField } from '../lib/localizedService.js';
+import { studioToday } from '../lib/studioTime.js';
 import { loadStripe } from '@stripe/stripe-js';
 import { EmbeddedCheckoutProvider, EmbeddedCheckout } from '@stripe/react-stripe-js';
 
@@ -21,14 +24,6 @@ const STEP_ADDONS = 'addons';
 const STEP_DETAILS = 'details';
 const STEP_REVIEW = 'review';
 
-const STEP_LABELS = {
-  [STEP_SERVICE]: 'Service',
-  [STEP_TIME]: 'Date & time',
-  [STEP_ADDONS]: 'Add-ons',
-  [STEP_DETAILS]: 'Your details',
-  [STEP_REVIEW]: 'Review & pay',
-};
-
 // Steps slide in from the side the client is moving towards.
 const stepVariants = {
   enter: (direction) => ({ opacity: 0, x: direction > 0 ? 28 : -28 }),
@@ -41,7 +36,7 @@ function formatCurrency(amountCents, currency = 'USD') {
 }
 
 function formatDuration(minutes) {
-  if (!minutes) return 'TBD';
+  if (!minutes) return '—';
   const hours = Math.floor(minutes / 60);
   const remainder = minutes % 60;
   const parts = [];
@@ -58,7 +53,7 @@ function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error('Unable to read image.'));
+    reader.onerror = () => reject(new Error('unreadable image'));
     reader.readAsDataURL(file);
   });
 }
@@ -89,13 +84,14 @@ function LockIcon({ className = 'h-3.5 w-3.5' }) {
  * screens. Completed steps can be revisited with one tap.
  */
 function StepProgress({ steps, stepIndex, onJump }) {
+  const { t } = useT();
   const prefersReduced = useReducedMotion();
   const percent = ((stepIndex + 1) / steps.length) * 100;
   return (
-    <nav className="mb-6 sm:mb-8" aria-label="Booking progress">
+    <nav className="mb-6 sm:mb-8" aria-label={t('booking.steps.progress')}>
       <div className="mb-2.5 flex items-center justify-between sm:hidden">
-        <span className="text-xs font-semibold uppercase tracking-[0.2em] text-[#2a3923]">{STEP_LABELS[steps[stepIndex]]}</span>
-        <span className="text-xs text-[#6f7863]">Step {stepIndex + 1} of {steps.length}</span>
+        <span className="text-xs font-semibold uppercase tracking-[0.2em] text-[#2a3923]">{t(`booking.steps.${steps[stepIndex]}`)}</span>
+        <span className="text-xs text-[#6f7863]">{t('booking.steps.count', { current: stepIndex + 1, total: steps.length })}</span>
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-[#d9cbbc]/60" role="progressbar" aria-valuemin={1} aria-valuemax={steps.length} aria-valuenow={stepIndex + 1}>
         <motion.div
@@ -125,7 +121,7 @@ function StepProgress({ steps, stepIndex, onJump }) {
                 }`}>
                   {done ? <CheckIcon className="h-3 w-3" /> : index + 1}
                 </span>
-                <span className="truncate text-[11px] font-semibold uppercase tracking-[0.18em]">{STEP_LABELS[key]}</span>
+                <span className="truncate text-[11px] font-semibold uppercase tracking-[0.18em]">{t(`booking.steps.${key}`)}</span>
               </button>
             </li>
           );
@@ -164,10 +160,11 @@ function SummaryRow({ label, value }) {
   );
 }
 
-function EditLink({ onClick, children = 'Edit' }) {
+function EditLink({ onClick }) {
+  const { t } = useT();
   return (
     <button type="button" onClick={onClick} className="text-xs font-semibold uppercase tracking-[0.2em] text-[#6f7863] transition hover:text-[#2a3923]">
-      {children}
+      {t('common.actions.edit')}
     </button>
   );
 }
@@ -193,8 +190,21 @@ function PaymentChoice({ checked, onSelect, title, description }) {
 
 export default function ShareYourIdea() {
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const prefersReduced = useReducedMotion();
-  const [products, setProducts] = useState([]);
+  const { t, language, formatDate, formatTime } = useLanguage();
+  const [catalogue, setProducts] = useState([]);
+  // Names follow the language. `category` stays as stored: the one-service-per-
+  // category rule compares it, here and on the server.
+  const products = useMemo(
+    () =>
+      catalogue.map((product) => ({
+        ...localizeService(product, language),
+        category: product.category,
+        category_label: localizedServiceField({ category: product.category || 'Otros' }, 'category', language),
+      })),
+    [catalogue, language]
+  );
   const [paymentConfig, setPaymentConfig] = useState(null);
   const [clientSecret, setClientSecret] = useState(null);
   const [step, setStep] = useState(STEP_SERVICE);
@@ -222,15 +232,13 @@ export default function ShareYourIdea() {
   }, [paymentConfig?.publishable_key]);
   const [availability, setAvailability] = useState([]);
   const [availabilityMeta, setAvailabilityMeta] = useState(null);
+  const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pageError, setPageError] = useState('');
   const [formErrors, setFormErrors] = useState({});
-  const [notice, setNotice] = useState(
-    searchParams.get('payment') === 'cancelled'
-      ? 'Payment was cancelled. Your slot was not secured yet.'
-      : ''
-  );
+  // A message key, so the notice follows a language switch.
+  const [notice, setNotice] = useState(searchParams.get('payment') === 'cancelled' ? 'cancelled' : '');
   const [form, setForm] = useState({
     first_name: '',
     last_name: '',
@@ -239,7 +247,7 @@ export default function ShareYourIdea() {
     session_option_ids: [],
     addon_session_option_ids: [],
     notes: '',
-    selected_date: toDateInputValue(new Date()),
+    selected_date: studioToday(),
     scheduled_start: '',
     pay_full_amount: false,
   });
@@ -255,10 +263,10 @@ export default function ShareYourIdea() {
       })
       .catch((error) => {
         if (!active) return;
-        setPageError(error.message || 'Unable to load booking information.');
+        setPageError(error.message || t('booking.errors.load'));
       });
     return () => { active = false; };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addonDiscountPercent = Number.isFinite(Number(paymentConfig?.addon_discount_percent))
     ? Number(paymentConfig.addon_discount_percent)
@@ -312,7 +320,7 @@ export default function ShareYourIdea() {
         setAvailabilityMeta(payload || null);
         setForm((current) => {
           if (!current.scheduled_start || slots.some((slot) => slot.start === current.scheduled_start)) return current;
-          setNotice('Your services changed the appointment length, so the time you picked no longer fits. Please choose a new time.');
+          setNotice('timeNoLongerFits');
           return { ...current, scheduled_start: '' };
         });
       })
@@ -322,11 +330,11 @@ export default function ShareYourIdea() {
         setAvailabilityMeta(null);
         // A time we could not re-verify against the new duration is not kept.
         setForm((current) => (current.scheduled_start ? { ...current, scheduled_start: '' } : current));
-        setPageError(error.message || 'Unable to load available times.');
+        setPageError(error.message || t('booking.errors.loadTimes'));
       })
       .finally(() => { if (active) setLoadingSlots(false); });
     return () => { active = false; };
-  }, [form.selected_date, allSelectedIdsKey]);
+  }, [form.selected_date, allSelectedIdsKey, availabilityVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pricing = useMemo(() => {
     const mainCents = selectedProducts.reduce((sum, product) => sum + (Number(product.price_cents) || 0), 0);
@@ -417,11 +425,11 @@ export default function ShareYourIdea() {
     setFormErrors((c) => ({ ...c, inspiration: '' }));
     if (!file) { setInspoFile(null); return; }
     if (!ACCEPTED_TYPES.has(file.type)) {
-      setFormErrors((c) => ({ ...c, inspiration: 'Upload a JPG, PNG, WEBP, HEIC, or HEIF image.' }));
+      setFormErrors((c) => ({ ...c, inspiration: t('booking.errors.imageType') }));
       return;
     }
     if (file.size > MAX_FILE_SIZE_BYTES) {
-      setFormErrors((c) => ({ ...c, inspiration: 'Image must be smaller than 8 MB.' }));
+      setFormErrors((c) => ({ ...c, inspiration: t('booking.errors.imageSize') }));
       return;
     }
     setInspoFile(file);
@@ -429,16 +437,16 @@ export default function ShareYourIdea() {
 
   const validateStep = (key) => {
     const e = {};
-    if (key === STEP_SERVICE && !form.session_option_ids.length) e.session_option_ids = 'Choose at least one service.';
+    if (key === STEP_SERVICE && !form.session_option_ids.length) e.session_option_ids = t('booking.errors.chooseService');
     if (key === STEP_TIME) {
-      if (!form.selected_date) e.selected_date = 'Choose a date.';
-      if (!form.scheduled_start) e.scheduled_start = 'Choose a time slot.';
+      if (!form.selected_date) e.selected_date = t('booking.errors.chooseDate');
+      if (!form.scheduled_start) e.scheduled_start = t('booking.errors.chooseTime');
     }
     if (key === STEP_DETAILS) {
-      if (!form.first_name.trim()) e.first_name = 'First name is required.';
-      if (!form.last_name.trim()) e.last_name = 'Last name is required.';
-      if (!form.email.trim()) e.email = 'Email is required.';
-      if (!form.phone.trim()) e.phone = 'Phone is required.';
+      if (!form.first_name.trim()) e.first_name = t('booking.errors.firstName');
+      if (!form.last_name.trim()) e.last_name = t('booking.errors.lastName');
+      if (!form.email.trim()) e.email = t('booking.errors.email');
+      if (!form.phone.trim()) e.phone = t('booking.errors.phone');
     }
     return e;
   };
@@ -479,6 +487,17 @@ export default function ShareYourIdea() {
     return null;
   };
 
+  // The server's messages are English; say the same thing in the client's language.
+  const serverFieldMessage = (entry) => {
+    const { field, message } = entry;
+    if (language === 'en' && message) return message;
+    if (field === 'scheduled_start') return t('booking.errors.timeUnavailable');
+    if (field === 'inspiration_urls') return t('booking.errors.image');
+    if (field?.includes('session_option')) return t('booking.errors.services');
+    const known = { first_name: 'firstName', last_name: 'lastName', email: 'email', phone: 'phone' }[field];
+    return t(`booking.errors.${known || 'review'}`);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     for (const key of steps) {
@@ -493,7 +512,17 @@ export default function ShareYourIdea() {
     setSubmitting(true);
     setPageError('');
     try {
-      const inspiration_urls = inspoFile ? [await readFileAsDataUrl(inspoFile)] : [];
+      let inspiration_urls = [];
+      if (inspoFile) {
+        try {
+          inspiration_urls = [await readFileAsDataUrl(inspoFile)];
+        } catch {
+          goTo(STEP_DETAILS);
+          setFormErrors((current) => ({ ...current, inspiration: t('booking.errors.readImage') }));
+          setPageError(t('booking.errors.readImage'));
+          return;
+        }
+      }
       const payload = {
         first_name: form.first_name.trim(),
         last_name: form.last_name.trim(),
@@ -513,34 +542,50 @@ export default function ShareYourIdea() {
         setClientSecret(response.checkout_client_secret);
         return;
       }
-      setPageError('Unable to start checkout. Please try again.');
+      setPageError(t('booking.errors.checkout'));
     } catch (error) {
-      if (error.status === 409 && error.body?.code === 'amount_mismatch') {
+      if (error.body?.code === 'already_paid') {
+        // An earlier checkout went through: finish that booking instead of charging again.
+        if (error.body.session_id) {
+          navigate(`/booking/confirmation?session_id=${encodeURIComponent(error.body.session_id)}`);
+        } else {
+          setPageError(t('booking.errors.alreadyPaid'));
+        }
+      } else if (error.body?.code === 'checkout_open') {
+        setPageError(t('booking.errors.checkoutOpen'));
+      } else if (error.status === 409 && error.body?.code === 'amount_mismatch') {
         // Catalogue prices changed under us: reload them and let the client re-check the total.
         try {
           const fresh = await apiGet('/api/pricing/session-options');
           setProducts(Array.isArray(fresh) ? fresh : []);
         } catch { /* keep the stale list; the banner still explains */ }
         goTo(STEP_REVIEW);
-        setPageError(error.body.error || 'Prices have changed since you started. Please review the updated total.');
+        setPageError(t('booking.errors.pricesChanged'));
       } else if (error.body?.errors?.length) {
         const fieldErrors = {};
         error.body.errors.forEach((entry) => {
           if (!entry?.field) return;
-          fieldErrors[entry.field === 'inspiration_urls' ? 'inspiration' : entry.field] = entry.message;
+          fieldErrors[entry.field === 'inspiration_urls' ? 'inspiration' : entry.field] = serverFieldMessage(entry);
         });
         setFormErrors(fieldErrors);
         if (fieldErrors.addon_session_option_ids) {
           // Rejected add-ons are dropped so a retry cannot resend them.
           setForm((current) => ({ ...current, addon_session_option_ids: [] }));
         }
+        if (fieldErrors.scheduled_start) {
+          // Someone else took it: drop the time and reload the list, which still shows it.
+          setForm((current) => ({ ...current, scheduled_start: '' }));
+          setAvailabilityVersion((version) => version + 1);
+        }
         const firstField = error.body.errors[0]?.field;
         const target = stepForField(firstField === 'inspiration_urls' ? 'inspiration' : firstField);
         if (target) goTo(target);
         // The action bar always carries the message, even when the step cannot render that field.
-        setPageError(error.body.errors[0]?.message || 'Please review your booking.');
+        setPageError(serverFieldMessage(error.body.errors[0] || {}));
       } else {
-        setPageError(error.body?.error || error.message || 'Unable to start checkout. Please try again.');
+        // 503 service_unavailable and connection errors already carry a translated message.
+        const translated = !error.status || error.body?.code === 'service_unavailable' || language === 'en';
+        setPageError((translated && error.message) || t('booking.errors.checkout'));
       }
     } finally {
       setSubmitting(false);
@@ -548,10 +593,10 @@ export default function ShareYourIdea() {
   };
 
   const dateLabel = form.selected_date
-    ? new Date(form.selected_date + 'T00:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
+    ? formatDate(`${form.selected_date}T12:00:00`, { weekday: 'short', month: 'short', day: 'numeric' })
     : '—';
   const timeLabel = form.scheduled_start
-    ? new Date(form.scheduled_start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    ? formatTime(form.scheduled_start)
     : '—';
   const serviceNames = [...selectedProducts, ...addonProducts].map((p) => p.name).join(' + ');
 
@@ -565,15 +610,15 @@ export default function ShareYourIdea() {
               onClick={() => setClientSecret(null)}
               className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.2em] text-[#6f7863] transition hover:text-[#2a3923]"
             >
-              <span aria-hidden="true">←</span> Back to review
+              <span aria-hidden="true">←</span> {t('booking.checkout.back')}
             </button>
             <span className="inline-flex items-center gap-1.5 text-xs text-[#6f7863]">
-              <LockIcon /> Secure checkout by Stripe
+              <LockIcon /> {t('booking.checkout.secure')}
             </span>
           </div>
           <FadeIn className="mb-8 text-center">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.4em] text-[#6f7863]">Almost there</p>
-            <h1 className="font-serif text-3xl text-[#2a3923] sm:text-4xl">Complete your booking</h1>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.4em] text-[#6f7863]">{t('booking.checkout.eyebrow')}</p>
+            <h1 className="font-serif text-3xl text-[#2a3923] sm:text-4xl">{t('booking.checkout.title')}</h1>
           </FadeIn>
           <div className="mx-auto max-w-2xl space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-2xl border border-[#d9cbbc] bg-[#fffdf9] px-5 py-4 text-sm">
@@ -582,10 +627,10 @@ export default function ShareYourIdea() {
                 <p className="text-xs text-[#6f7863]">{dateLabel} · {timeLabel} · {formatDuration(pricing.durationMinutes)}</p>
               </div>
               <div className="sm:text-right">
-                <p className="text-xs uppercase tracking-[0.2em] text-[#6f7863]">Due today</p>
+                <p className="text-xs uppercase tracking-[0.2em] text-[#6f7863]">{t('booking.summary.dueToday')}</p>
                 <p className="text-lg font-bold text-[#2a3923]">{formatCurrency(pricing.amountDueToday, pricing.currency)}</p>
                 {!form.pay_full_amount && pricing.totalCents > pricing.amountDueToday ? (
-                  <p className="text-xs text-[#6f7863]">{formatCurrency(pricing.totalCents - pricing.amountDueToday, pricing.currency)} at the studio</p>
+                  <p className="text-xs text-[#6f7863]">{t('booking.summary.atStudio', { amount: formatCurrency(pricing.totalCents - pricing.amountDueToday, pricing.currency) })}</p>
                 ) : null}
               </div>
             </div>
@@ -593,7 +638,7 @@ export default function ShareYourIdea() {
               {/* Sits behind the Stripe frame; the frame covers it once it has loaded. */}
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-[#6f7863]" aria-hidden="true">
                 <span className="h-6 w-6 animate-spin rounded-full border-2 border-[#d9cbbc] border-t-[#2a3923]" />
-                Loading secure checkout…
+                {t('booking.checkout.loading')}
               </div>
               <div className="relative z-10 bg-white">
                 <EmbeddedCheckoutProvider stripe={stripePromise} options={{ clientSecret }}>
@@ -613,19 +658,19 @@ export default function ShareYourIdea() {
   let continueLabel;
   if (isLastStep) {
     continueLabel = submitting ? (
-      'Processing…'
+      t('booking.buttons.processing')
     ) : (
       <>
-        <span className="sm:hidden">Pay {formatCurrency(pricing.amountDueToday, pricing.currency)}</span>
-        <span className="hidden sm:inline">Continue to payment</span>
+        <span className="sm:hidden">{t('booking.buttons.pay', { amount: formatCurrency(pricing.amountDueToday, pricing.currency) })}</span>
+        <span className="hidden sm:inline">{t('booking.buttons.continueToPayment')}</span>
       </>
     );
   } else if (checkingTimes) {
-    continueLabel = 'Checking times…';
+    continueLabel = t('booking.buttons.checkingTimes');
   } else if (step === STEP_ADDONS && !addonProducts.length) {
-    continueLabel = 'Skip';
+    continueLabel = t('booking.buttons.skip');
   } else {
-    continueLabel = 'Continue';
+    continueLabel = t('common.actions.continue');
   }
 
   return (
@@ -634,10 +679,10 @@ export default function ShareYourIdea() {
 
         {/* Header */}
         <FadeIn className="mb-6 text-center sm:mb-10">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.4em] text-[#6f7863]">Book your visit</p>
-          <h1 className="font-serif text-3xl text-[#2a3923] sm:text-5xl">Reserve your appointment</h1>
+          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.4em] text-[#6f7863]">{t('booking.header.eyebrow')}</p>
+          <h1 className="font-serif text-3xl text-[#2a3923] sm:text-5xl">{t('booking.header.title')}</h1>
           <p className="mx-auto mt-3 hidden max-w-md text-sm leading-relaxed text-[#5e6755] sm:block">
-            Pick a service, choose a time, then pay a deposit or the full amount to secure your slot.
+            {t('booking.header.body')}
           </p>
         </FadeIn>
 
@@ -653,7 +698,7 @@ export default function ShareYourIdea() {
               <Card className="overflow-hidden p-5 sm:p-8">
                 {notice ? (
                   <div role="status" className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                    {notice}
+                    {t(`booking.notices.${notice}`)}
                   </div>
                 ) : null}
                 <AnimatePresence mode="wait" initial={false} custom={directionRef.current}>
@@ -669,7 +714,7 @@ export default function ShareYourIdea() {
                   >
                     {step === STEP_SERVICE ? (
                       <>
-                        <SectionHeader title="Elige un servicio" subtitle="Tap a category, then a service. You can pick one service per category." />
+                        <SectionHeader title={t('booking.service.title')} subtitle={t('booking.service.subtitle')} />
                         <ServiceAccordionPicker
                           products={products}
                           selectedIds={form.session_option_ids}
@@ -685,7 +730,7 @@ export default function ShareYourIdea() {
 
                     {step === STEP_TIME ? (
                       <div id="time-selection-section" className="space-y-6">
-                        <SectionHeader title="Date & time" subtitle={`${formatDuration(pricing.durationMinutes)} · ${serviceNames}`} />
+                        <SectionHeader title={t('booking.steps.time')} subtitle={`${formatDuration(pricing.durationMinutes)} · ${serviceNames}`} />
                         <AppointmentTimePicker
                           date={form.selected_date}
                           onDateChange={(value) => handleChange({ target: { name: 'selected_date', value } })}
@@ -709,15 +754,15 @@ export default function ShareYourIdea() {
                     {step === STEP_ADDONS ? (
                       <>
                         <SectionHeader
-                          title="Add something extra?"
-                          subtitle={`Save ${addonDiscountPercent}% on any extra service when you add it to this visit. Optional — skip if you're all set.`}
+                          title={t('booking.addons.title')}
+                          subtitle={t('booking.addons.subtitle', { percent: addonDiscountPercent })}
                         />
                         <div className="flex items-center gap-3 rounded-2xl bg-[#eef1ea] px-4 py-3">
                           <span className="shrink-0 rounded-full bg-[#2a3923] px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.15em] text-white">
                             -{addonDiscountPercent}%
                           </span>
                           <p className="text-sm text-[#2a3923]">
-                            Prices below already include the discount. Your time slot updates to fit the longer visit.
+                            {t('booking.addons.note')}
                           </p>
                         </div>
                         <ServiceAccordionPicker
@@ -736,34 +781,34 @@ export default function ShareYourIdea() {
 
                     {step === STEP_DETAILS ? (
                       <>
-                        <SectionHeader title="Your details" subtitle="We'll send your confirmation here. No account needed." />
+                        <SectionHeader title={t('booking.details.title')} subtitle={t('booking.details.subtitle')} />
                         <div className="grid gap-4 sm:grid-cols-2">
-                          <Field label="First name" error={formErrors.first_name}>
-                            <input name="first_name" autoComplete="given-name" value={form.first_name} onChange={handleChange} placeholder="First name" className={inputClasses} />
+                          <Field label={t('booking.details.firstName')} error={formErrors.first_name}>
+                            <input name="first_name" autoComplete="given-name" value={form.first_name} onChange={handleChange} placeholder={t('booking.details.firstName')} className={inputClasses} />
                           </Field>
-                          <Field label="Last name" error={formErrors.last_name}>
-                            <input name="last_name" autoComplete="family-name" value={form.last_name} onChange={handleChange} placeholder="Last name" className={inputClasses} />
+                          <Field label={t('booking.details.lastName')} error={formErrors.last_name}>
+                            <input name="last_name" autoComplete="family-name" value={form.last_name} onChange={handleChange} placeholder={t('booking.details.lastName')} className={inputClasses} />
                           </Field>
-                          <Field label="Email address" error={formErrors.email}>
-                            <input name="email" type="email" autoComplete="email" inputMode="email" value={form.email} onChange={handleChange} placeholder="you@example.com" className={inputClasses} />
+                          <Field label={t('booking.details.email')} error={formErrors.email}>
+                            <input name="email" type="email" autoComplete="email" inputMode="email" value={form.email} onChange={handleChange} placeholder={t('booking.details.emailPlaceholder')} className={inputClasses} />
                           </Field>
-                          <Field label="Phone number" error={formErrors.phone}>
+                          <Field label={t('booking.details.phone')} error={formErrors.phone}>
                             <input name="phone" type="tel" autoComplete="tel" inputMode="tel" value={form.phone} onChange={handleChange} placeholder="(929) 000-0000" className={inputClasses} />
                           </Field>
                         </div>
                         <div className="space-y-5 border-t border-[#ede5d8] pt-5">
-                          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#6f7863]">Optional</p>
-                          <Field label="Notes for your nail tech" hint="Anything you'd like them to know before the visit.">
+                          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#6f7863]">{t('common.states.optional')}</p>
+                          <Field label={t('booking.details.notes')} hint={t('booking.details.notesHint')}>
                             <textarea
                               name="notes"
                               rows="3"
                               value={form.notes}
                               onChange={handleChange}
-                              placeholder="e.g. I want a minimalist look, short nails…"
+                              placeholder={t('booking.details.notesPlaceholder')}
                               className={inputClasses}
                             />
                           </Field>
-                          <Field label="Inspiration image" error={formErrors.inspiration} hint="JPG, PNG, WEBP, HEIC — max 8 MB.">
+                          <Field label={t('booking.details.image')} error={formErrors.inspiration} hint={t('booking.details.imageHint')}>
                             <input
                               type="file"
                               accept="image/*"
@@ -778,12 +823,12 @@ export default function ShareYourIdea() {
 
                     {step === STEP_REVIEW ? (
                       <>
-                        <SectionHeader title="Review & pay" subtitle="Check everything, then choose how you'd like to pay." />
+                        <SectionHeader title={t('booking.review.title')} subtitle={t('booking.review.subtitle')} />
 
                         <div className="divide-y divide-[#ede5d8] rounded-2xl border border-[#d9cbbc] bg-white">
                           <div className="flex items-start justify-between gap-3 p-4">
                             <div className="min-w-0 flex-1 space-y-2">
-                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">Services</p>
+                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.services')}</p>
                               {selectedProducts.map((product) => (
                                 <div key={product.id} className="flex items-baseline justify-between gap-3 text-sm">
                                   <span className="font-semibold text-slate-900">{product.name}</span>
@@ -794,7 +839,7 @@ export default function ShareYourIdea() {
                                 <div key={product.id} className="flex items-start justify-between gap-3 text-sm">
                                   <span className="flex flex-col items-start gap-1">
                                     <span className="font-semibold text-slate-900">{product.name}</span>
-                                    <span className="whitespace-nowrap rounded-full bg-[#eef1ea] px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-[#2a3923]">Add-on -{addonDiscountPercent}%</span>
+                                    <span className="whitespace-nowrap rounded-full bg-[#eef1ea] px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-[#2a3923]">{t('booking.addons.badge', { percent: addonDiscountPercent })}</span>
                                   </span>
                                   <span className="shrink-0 text-right text-[#5e6755]">
                                     {formatDuration(product.duration_minutes)} ·{' '}
@@ -808,15 +853,15 @@ export default function ShareYourIdea() {
                           </div>
                           <div className="flex items-start justify-between gap-3 p-4">
                             <div>
-                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">When</p>
+                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.when')}</p>
                               <p className="mt-1 text-sm font-semibold text-slate-900">{dateLabel} · {timeLabel}</p>
-                              <p className="text-xs text-[#6f7863]">{formatDuration(pricing.durationMinutes)} total</p>
+                              <p className="text-xs text-[#6f7863]">{t('booking.review.durationTotal', { duration: formatDuration(pricing.durationMinutes) })}</p>
                             </div>
                             <EditLink onClick={() => goTo(STEP_TIME)} />
                           </div>
                           <div className="flex items-start justify-between gap-3 p-4">
                             <div className="min-w-0">
-                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">Who</p>
+                              <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.who')}</p>
                               <p className="mt-1 text-sm font-semibold text-slate-900">{form.first_name} {form.last_name}</p>
                               <p className="break-words text-xs text-[#6f7863]">{form.email} · {form.phone}</p>
                             </div>
@@ -825,22 +870,22 @@ export default function ShareYourIdea() {
                         </div>
 
                         <fieldset className="space-y-3">
-                          <legend className="mb-3 text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">How would you like to pay?</legend>
+                          <legend className="mb-3 text-xs font-semibold uppercase tracking-[0.25em] text-[#6f7863]">{t('booking.review.howToPay')}</legend>
                           <PaymentChoice
                             checked={!form.pay_full_amount}
                             onSelect={() => setForm((c) => ({ ...c, pay_full_amount: false }))}
-                            title={`Pay deposit — ${formatCurrency(pricing.depositCents, pricing.currency)}`}
-                            description={`Secure your slot with a ${pricing.bookingFeePercent}% deposit. Pay the rest at the studio.`}
+                            title={t('booking.review.depositTitle', { amount: formatCurrency(pricing.depositCents, pricing.currency) })}
+                            description={t('booking.review.depositBody', { percent: pricing.bookingFeePercent })}
                           />
                           <PaymentChoice
                             checked={form.pay_full_amount}
                             onSelect={() => setForm((c) => ({ ...c, pay_full_amount: true }))}
-                            title={`Pay in full — ${formatCurrency(pricing.totalCents, pricing.currency)}`}
-                            description="Complete payment now via Stripe. Nothing more to pay at the studio."
+                            title={t('booking.review.fullTitle', { amount: formatCurrency(pricing.totalCents, pricing.currency) })}
+                            description={t('booking.review.fullBody')}
                           />
                         </fieldset>
                         <p className="inline-flex items-center gap-1.5 text-xs text-[#6f7863]">
-                          <LockIcon /> No account required. Payment processed securely by Stripe.
+                          <LockIcon /> {t('booking.review.secure')}
                         </p>
                       </>
                     ) : null}
@@ -866,31 +911,31 @@ export default function ShareYourIdea() {
                         onClick={goBack}
                         className="shrink-0 rounded-full px-2 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#6f7863] transition hover:text-[#2a3923] sm:px-3"
                       >
-                        <span aria-hidden="true">←</span> Back
+                        <span aria-hidden="true">←</span> {t('common.actions.back')}
                       </button>
                     ) : null}
                     <div className="min-w-0 flex-1 leading-tight">
                       {hasSelectedProducts ? (
                         isLastStep ? (
                           <>
-                            <p className="truncate text-xs text-[#6f7863]">Due today</p>
+                            <p className="truncate text-xs text-[#6f7863]">{t('booking.summary.dueToday')}</p>
                             <p className="truncate text-sm font-bold text-[#2a3923]">
                               {formatCurrency(pricing.amountDueToday, pricing.currency)}
                               {!form.pay_full_amount && pricing.totalCents > pricing.amountDueToday ? (
-                                <span className="hidden font-normal text-[#6f7863] sm:inline"> · {formatCurrency(pricing.totalCents - pricing.amountDueToday, pricing.currency)} at studio</span>
+                                <span className="hidden font-normal text-[#6f7863] sm:inline"> · {t('booking.summary.atStudio', { amount: formatCurrency(pricing.totalCents - pricing.amountDueToday, pricing.currency) })}</span>
                               ) : null}
                             </p>
                           </>
                         ) : (
                           <>
                             <p className="truncate text-xs text-[#6f7863]">
-                              {serviceCount} {serviceCount === 1 ? 'service' : 'services'} · {formatDuration(pricing.durationMinutes)}
+                              {t('booking.summary.serviceCount', { count: serviceCount })} · {formatDuration(pricing.durationMinutes)}
                             </p>
                             <p className="truncate text-sm font-bold text-[#2a3923]">{formatCurrency(pricing.totalCents, pricing.currency)}</p>
                           </>
                         )
                       ) : (
-                        <p className="truncate text-xs text-[#6f7863]">Select a service to continue</p>
+                        <p className="truncate text-xs text-[#6f7863]">{t('booking.summary.selectToContinue')}</p>
                       )}
                     </div>
                     <Button
@@ -911,15 +956,15 @@ export default function ShareYourIdea() {
             {/* Sticky sidebar (desktop) */}
             <div className="hidden lg:sticky lg:top-24 lg:block">
               <Card className="space-y-5 p-6">
-                <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#6f7863]">Booking summary</p>
+                <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#6f7863]">{t('booking.summary.title')}</p>
                 <div className="space-y-3">
                   <SummaryRow
-                    label="Services"
-                    value={hasSelectedProducts ? `${serviceCount} selected` : 'Not selected'}
+                    label={t('booking.summary.services')}
+                    value={hasSelectedProducts ? t('booking.summary.selected', { count: serviceCount }) : t('booking.summary.notSelected')}
                   />
-                  <SummaryRow label="Duration" value={hasSelectedProducts ? formatDuration(pricing.durationMinutes) : '—'} />
-                  <SummaryRow label="Date" value={dateLabel} />
-                  <SummaryRow label="Time" value={timeLabel} />
+                  <SummaryRow label={t('booking.summary.duration')} value={hasSelectedProducts ? formatDuration(pricing.durationMinutes) : '—'} />
+                  <SummaryRow label={t('booking.summary.date')} value={dateLabel} />
+                  <SummaryRow label={t('booking.summary.time')} value={timeLabel} />
                 </div>
 
                 {hasSelectedProducts ? (
@@ -939,7 +984,7 @@ export default function ShareYourIdea() {
                               onClick={() => handleProductRemove(product.id)}
                               className="rounded-md px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.15em] text-[#6f7863] transition hover:bg-white hover:text-[#2a3923]"
                             >
-                              Remove
+                              {t('common.actions.remove')}
                             </button>
                           </div>
                         </div>
@@ -960,7 +1005,7 @@ export default function ShareYourIdea() {
                               onClick={() => handleAddonRemove(product.id)}
                               className="rounded-md px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.15em] text-[#6f7863] transition hover:bg-white hover:text-[#2a3923]"
                             >
-                              Remove
+                              {t('common.actions.remove')}
                             </button>
                           </div>
                         </div>
@@ -969,28 +1014,28 @@ export default function ShareYourIdea() {
                     <div className="space-y-2 rounded-2xl bg-[#f5f0ea] p-4">
                       {pricing.savingsCents > 0 ? (
                         <div className="flex justify-between text-sm">
-                          <span className="text-[#6f7863]">Add-on savings</span>
+                          <span className="text-[#6f7863]">{t('booking.summary.savings')}</span>
                           <span className="font-semibold text-[#2a3923]">-{formatCurrency(pricing.savingsCents, pricing.currency)}</span>
                         </div>
                       ) : null}
                       <div className="flex justify-between text-sm">
-                        <span className="text-[#6f7863]">Total</span>
+                        <span className="text-[#6f7863]">{t('booking.summary.total')}</span>
                         <span className="font-semibold text-slate-900">{formatCurrency(pricing.totalCents, pricing.currency)}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-sm text-[#6f7863]">Due today</span>
+                        <span className="text-sm text-[#6f7863]">{t('booking.summary.dueToday')}</span>
                         <span className="text-lg font-bold text-[#2a3923]">{formatCurrency(pricing.amountDueToday, pricing.currency)}</span>
                       </div>
                       {!form.pay_full_amount && pricing.totalCents > pricing.depositCents ? (
                         <p className="pt-1 text-xs text-[#6f7863]">
-                          Remaining {formatCurrency(pricing.totalCents - pricing.depositCents, pricing.currency)} paid at studio.
+                          {t('booking.summary.remaining', { amount: formatCurrency(pricing.totalCents - pricing.depositCents, pricing.currency) })}
                         </p>
                       ) : null}
                     </div>
                   </div>
                 ) : (
                   <div className="rounded-2xl bg-[#f5f0ea] p-4 text-center text-xs text-[#6f7863]">
-                    Select a service to see pricing
+                    {t('booking.summary.selectForPricing')}
                   </div>
                 )}
 
@@ -999,14 +1044,14 @@ export default function ShareYourIdea() {
                     <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                     </svg>
-                    Payments secured by Stripe
+                    {t('booking.summary.paymentsSecured')}
                   </div>
                   <div className="flex items-center gap-2">
                     <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                       <circle cx="12" cy="12" r="10" />
                       <path d="M12 6v6l4 2" />
                     </svg>
-                    Confirmation sent by email
+                    {t('booking.summary.emailConfirmation')}
                   </div>
                 </div>
               </Card>

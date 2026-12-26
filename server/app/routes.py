@@ -17,12 +17,12 @@ import boto3
 import stripe
 from botocore.exceptions import BotoCoreError, ClientError
 from PIL import Image, UnidentifiedImageError
-from flask import Blueprint, current_app, g, jsonify, request, send_file, send_from_directory, session
+from flask import Blueprint, current_app, g, has_request_context, jsonify, request, send_file, send_from_directory, session
 from flask_limiter.errors import RateLimitExceeded
 from flask_limiter.util import get_remote_address
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import case, func, or_, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
@@ -38,7 +38,7 @@ from .emails import (
     send_signup_email,
 )
 
-from .config import db
+from .config import DEFAULT_DEV_SECRET_KEY, db
 from .extensions import limiter
 from .models import (
     AdminAccount,
@@ -144,6 +144,18 @@ STRIPE_MINIMUM_CHARGE_CENTS = 50
 DEFAULT_BOOKING_FEE_PERCENT = 20
 MINIMUM_BOOKING_FEE_PERCENT = 20
 PAYMENT_HOLD_TTL = timedelta(minutes=30)
+# A checkout reserves its time slot while the customer pays. The hold must outlive
+# the Stripe session, so nobody can pay for a slot that was already given away.
+# Stripe refuses sessions that expire in less than 30 minutes.
+CHECKOUT_SESSION_TTL = timedelta(minutes=31)
+CHECKOUT_HOLD_TTL = timedelta(minutes=35)
+# Bank debits finish the checkout at once but settle days later.
+PENDING_PAYMENT_HOLD_TTL = timedelta(days=7)
+HELD_DRAFTS_SESSION_KEY = "held_booking_drafts"
+MAX_REMEMBERED_DRAFTS = 5
+CHECKOUT_UNAVAILABLE_MESSAGE = "Unable to start checkout right now. Please try again soon."
+# First half of the PostgreSQL advisory lock that serialises bookings per day.
+BOOKING_DAY_LOCK_NAMESPACE = 0x4D4E4C53
 
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
 ALLOWED_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -163,6 +175,7 @@ NON_BLOCKING_APPOINTMENT_STATUSES = {
 }
 DEFAULT_SLOT_INTERVAL_MINUTES = 5
 BOOKING_TURNAROUND_MINUTES = 5
+BOOKING_RATE_LIMIT_MESSAGE = "Too many booking attempts. Please wait a few minutes and try again."
 MINIMUM_APPOINTMENT_DURATION_MINUTES = 60
 
 ACTIVATION_TOKEN_TTL = timedelta(hours=24)
@@ -280,6 +293,12 @@ def _persist_upload_record(safe_name: str, content: bytes, content_type: str) ->
         )
     )
     return True
+
+
+def _with_private_headers(response):
+    """Keep customer files out of shared caches and off disk after logout."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _with_cache_headers(response, *, seconds: int = 31536000, immutable: bool = True):
@@ -433,6 +452,11 @@ def _cleanup_upload_target(target):
 IDENTITY_ENCRYPTION_PREFIX = "enc::"
 
 
+def _fernet_from_secret(secret: str) -> Fernet:
+    digest = hashlib.sha256(str(secret).encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
 def _identity_cipher():
     cached = getattr(current_app, "_identity_cipher", None)
     if cached is False:
@@ -443,10 +467,8 @@ def _identity_cipher():
     if not secret:
         current_app._identity_cipher = False
         return None
-    digest = hashlib.sha256(str(secret).encode("utf-8")).digest()
-    key = base64.urlsafe_b64encode(digest)
     try:
-        cipher = Fernet(key)
+        cipher = _fernet_from_secret(secret)
     except (ValueError, TypeError):
         current_app._identity_cipher = False
         return None
@@ -475,11 +497,14 @@ def decrypt_identity_value(value: str | None) -> str | None:
     if not cipher:
         return None
     token = value[len(IDENTITY_ENCRYPTION_PREFIX):].encode("utf-8")
-    try:
-        return cipher.decrypt(token).decode("utf-8")
-    except InvalidToken:
-        current_app.logger.warning("Unable to decrypt identity asset with configured key.")
-        return None
+    # Values written before SECRET_KEY was set in production used the default key.
+    for candidate in (cipher, _fernet_from_secret(DEFAULT_DEV_SECRET_KEY)):
+        try:
+            return candidate.decrypt(token).decode("utf-8")
+        except InvalidToken:
+            continue
+    current_app.logger.warning("Unable to decrypt identity asset with configured key.")
+    return None
 
 
 def _stripe_payments_active() -> bool:
@@ -510,7 +535,11 @@ def _public_client_base_url() -> str:
     configured = (current_app.config.get("CLIENT_BASE_URL") or "").strip().rstrip("/")
     if configured:
         return configured
-    return request.host_url.rstrip("/")
+    base_url = request.host_url.rstrip("/")
+    # Live Stripe checkouts only accept https return URLs.
+    if current_app.config.get("SESSION_COOKIE_SECURE") and base_url.startswith("http://"):
+        base_url = f"https://{base_url[len('http://'):]}"
+    return base_url
 
 
 def _create_stripe_checkout_for_draft(draft: BookingDraft, contact_email: str | None) -> dict:
@@ -530,6 +559,7 @@ def _create_stripe_checkout_for_draft(draft: BookingDraft, contact_email: str | 
         ui_mode="embedded",
         return_url=f"{base_url}/booking/confirmation?session_id={{CHECKOUT_SESSION_ID}}",
         customer_email=contact_email or None,
+        expires_at=int((datetime.now(timezone.utc) + CHECKOUT_SESSION_TTL).timestamp()),
         metadata={"booking_draft_id": str(draft.id)},
         line_items=[
             {
@@ -546,6 +576,18 @@ def _create_stripe_checkout_for_draft(draft: BookingDraft, contact_email: str | 
         ],
     )
     return checkout
+
+
+def _status_for_paid_booking(slot_taken: bool) -> str:
+    """Choose the status of a booking whose payment Stripe has just confirmed.
+
+    ``slot_taken`` is True in the rare case where the time was filled while the
+    customer was paying (the hold ran out, or the studio blocked the time). The
+    money has been collected, so the booking is always recorded, and the studio's
+    email is flagged either way.
+    """
+    # TODO(human): decide what a paid booking becomes when its slot was taken.
+    return "pending"
 
 
 def _fulfill_booking_draft(
@@ -568,6 +610,19 @@ def _fulfill_booking_draft(
             None,
         )
         return appointment, payment, False
+
+    # Before the day lock below, so a slow Stripe never blocks other customers.
+    receipt_url = None
+    payment_intent_id = stripe_session.get("payment_intent")
+    if payment_intent_id:
+        try:
+            payment_intent = _stripe_client().PaymentIntent.retrieve(payment_intent_id)
+            charges_container = _stripe_get(payment_intent, "charges")
+            charges = _stripe_get(charges_container, "data", []) or []
+            if charges:
+                receipt_url = _stripe_get(charges[0], "receipt_url")
+        except Exception:
+            pass
 
     email = (draft.email or "").strip().lower()
     existing_client = ClientAccount.query.filter(func.lower(ClientAccount.email) == email).first()
@@ -608,15 +663,19 @@ def _fulfill_booking_draft(
     session_option = SessionOption.query.get(draft.session_option_id)
     total_duration_minutes = _session_options_total_duration(draft_items)
     contact_name = f"{draft.first_name} {draft.last_name}".strip()
+    booked_minutes = total_duration_minutes or (session_option.duration_minutes if session_option else None)
+
+    _lock_booking_day(draft.scheduled_start.date())
+    slot_taken = _paid_booking_conflicts(draft.scheduled_start, booked_minutes)
 
     appointment = TattooAppointment(
         reference_code=generate_reference_code(),
         client=client_account,
         client_description=draft.notes or None,
         scheduled_start=draft.scheduled_start,
-        duration_minutes=total_duration_minutes or (session_option.duration_minutes if session_option else None),
-        suggested_duration_minutes=total_duration_minutes or (session_option.duration_minutes if session_option else None),
-        status="pending",
+        duration_minutes=booked_minutes,
+        suggested_duration_minutes=booked_minutes,
+        status=_status_for_paid_booking(slot_taken),
         placement_notes=draft.notes or None,
         session_option=session_option,
     )
@@ -675,18 +734,6 @@ def _fulfill_booking_draft(
         db.session.add_all(assets)
 
     amount_total = int(stripe_session.get("amount_total") or draft.amount_cents)
-    receipt_url = None
-    payment_intent_id = stripe_session.get("payment_intent")
-    if payment_intent_id:
-        try:
-            payment_intent = _stripe_client().PaymentIntent.retrieve(payment_intent_id)
-            charges_container = _stripe_get(payment_intent, "charges")
-            charges = _stripe_get(charges_container, "data", []) or []
-            if charges:
-                receipt_url = _stripe_get(charges[0], "receipt_url")
-        except Exception:
-            pass
-
     checkout_session_id = stripe_session.get("id", "")
     payment = AppointmentPayment(
         appointment=appointment,
@@ -1340,6 +1387,11 @@ def _notify_for_paid_appointment(appointment: TattooAppointment, payment: Appoin
     )
     charge_amount = payment.amount_cents
     pay_full_amount = charge_amount >= session_price_cents if session_price_cents else False
+    schedule_conflict = _paid_booking_conflicts(
+        appointment.scheduled_start, appointment.duration_minutes, ignore_appointment_id=appointment.id
+    )
+    if schedule_conflict:
+        current_app.logger.error("Paid booking %s overlaps another appointment.", appointment.reference_code)
     send_booking_confirmation_email(
         appointment,
         charge_amount_cents=charge_amount,
@@ -1355,6 +1407,7 @@ def _notify_for_paid_appointment(appointment: TattooAppointment, payment: Appoin
         booking_fee_percent=booking_fee_percent,
         pay_full_amount=pay_full_amount,
         receipt_url=payment.receipt_url,
+        schedule_conflict=schedule_conflict,
     )
 
 
@@ -1851,9 +1904,14 @@ def _resolve_upload_access_control(filename: str | None) -> dict | None:
 
     asset_id = request.args.get("asset", type=int) if request else None
 
+    asset = None
     if asset_id:
         asset = AppointmentAsset.query.options(joinedload(AppointmentAsset.appointment)).get(asset_id)
-    else:
+        # The id only identifies the owner if that asset really is this file.
+        # Otherwise a customer could pass their own asset id to open someone else's.
+        if asset and _extract_upload_filename(decrypt_identity_value(asset.file_url)) != safe_name:
+            asset = None
+    if not asset:
         asset = (
             AppointmentAsset.query.options(joinedload(AppointmentAsset.appointment))
             .filter(
@@ -2081,7 +2139,205 @@ def _slot_overlaps(start: datetime, end: datetime, intervals):
     return False
 
 
-def collect_blocked_intervals(day_start: datetime, day_end: datetime, *, ignore_appointment_id: int | None = None):
+def _lock_booking_day(day: date) -> None:
+    """Serialise bookings for one day until the transaction ends (PostgreSQL only)."""
+    if db.engine.dialect.name != "postgresql":
+        return
+    db.session.execute(
+        text("SELECT pg_advisory_xact_lock(:namespace, :day)"),
+        {"namespace": BOOKING_DAY_LOCK_NAMESPACE, "day": day.toordinal()},
+    )
+
+
+def _held_draft_ids() -> list[str]:
+    """Checkouts this browser started. Their holds never block the same customer."""
+    if not has_request_context():
+        return []
+    return list(session.get(HELD_DRAFTS_SESSION_KEY) or [])
+
+
+def _remember_held_draft(draft_id: str) -> None:
+    session[HELD_DRAFTS_SESSION_KEY] = [*_held_draft_ids(), draft_id][-MAX_REMEMBERED_DRAFTS:]
+
+
+def _checkout_is_over(stripe_session_id: str) -> bool:
+    """True when a checkout Stripe refused to expire can no longer collect money."""
+    client = _stripe_client()
+    try:
+        checkout = client.checkout.Session.retrieve(stripe_session_id)
+    except stripe.error.InvalidRequestError as exc:
+        # Unknown to this Stripe account, e.g. after switching between test and live keys.
+        if exc.code == "resource_missing":
+            return True
+        raise
+    status = (checkout.get("status") or "").lower()
+    if status == "expired":
+        return True
+    if status != "complete":
+        raise StripePaymentError("The previous checkout is still open.")
+    intent_id = checkout.get("payment_intent")
+    if (checkout.get("payment_status") or "").lower() != "unpaid" or not intent_id:
+        return False
+    return _delayed_payment_failed(intent_id)
+
+
+def _delayed_payment_failed(intent_id: str) -> bool:
+    """Delayed methods (bank debits) complete the checkout first and can fail days later."""
+    intent = _stripe_client().PaymentIntent.retrieve(intent_id)
+    return _stripe_get(intent, "status") in {"requires_payment_method", "canceled"}
+
+
+def _hold_slot_for_delayed_payment(draft: BookingDraft, checkout: dict) -> None:
+    """Keep the time reserved while a finished checkout settles, or free it if the payment failed."""
+    if (checkout.get("status") or "").lower() != "complete" or draft.fulfilled_appointment_id:
+        return
+    intent_id = checkout.get("payment_intent")
+    try:
+        failed = bool(intent_id) and _delayed_payment_failed(intent_id)
+    except stripe.error.StripeError:
+        failed = False  # Unknown: keeping the time is safer than selling it twice.
+    if failed:
+        draft.expires_at = datetime.utcnow()
+    else:
+        # Counted from the start, so repeated checks cannot extend it forever.
+        draft.expires_at = max(draft.expires_at, draft.created_at + PENDING_PAYMENT_HOLD_TTL)
+    db.session.commit()
+
+
+def _release_checkouts(draft_ids: list[str]) -> str | None:
+    """Close unpaid checkouts so their slots free up and they can no longer be paid.
+
+    Returns the Stripe session id of one that was already paid but not booked yet:
+    the caller must not start another, or the customer pays twice. Raises when
+    Stripe cannot say, for the same reason.
+    """
+    if not draft_ids:
+        return None
+    # Not filtered by expiry: a payment can still be waiting to be booked long after.
+    drafts = (
+        BookingDraft.query.with_entities(BookingDraft.id, BookingDraft.stripe_session_id)
+        .filter(
+            BookingDraft.id.in_(draft_ids),
+            BookingDraft.fulfilled_appointment_id.is_(None),
+            BookingDraft.stripe_session_id.isnot(None),
+        )
+        .all()
+    )
+    released = []
+    for draft_id, stripe_session_id in drafts:
+        try:
+            _stripe_client().checkout.Session.expire(stripe_session_id)
+        except stripe.error.InvalidRequestError:
+            # Only an open session can be expired, so this one was paid or ran out.
+            if not _checkout_is_over(stripe_session_id):
+                return stripe_session_id
+        released.append(draft_id)
+    if released:
+        BookingDraft.query.filter(BookingDraft.id.in_(released)).update(
+            {BookingDraft.expires_at: datetime.utcnow()}, synchronize_session=False
+        )
+        db.session.commit()
+    return None
+
+
+def _same_customer_draft_ids(start: datetime, email: str, phone: str, first_name: str, last_name: str) -> list[str]:
+    """This customer's own holds on this time, when the browser cookie was lost.
+
+    Happens when the reply never arrived or they switched browsers. Email alone is
+    not enough: anyone who knows it could close someone else's checkout.
+    """
+
+    def identity(phone_value, *names):
+        digits = "".join(ch for ch in (phone_value or "") if ch.isdigit())
+        return (digits, *((name or "").strip().casefold() for name in names))
+
+    rows = BookingDraft.query.with_entities(
+        BookingDraft.id, BookingDraft.phone, BookingDraft.first_name, BookingDraft.last_name
+    ).filter(
+        BookingDraft.fulfilled_appointment_id.is_(None),
+        BookingDraft.expires_at > datetime.utcnow(),
+        BookingDraft.scheduled_start == start,
+        func.lower(BookingDraft.email) == email,
+    )
+    wanted = identity(phone, first_name, last_name)
+    return [row.id for row in rows if identity(row.phone, row.first_name, row.last_name) == wanted]
+
+
+def _active_checkout_holds(day_start: datetime, day_end: datetime):
+    """(email, start, end) of slots reserved by other customers who are paying right now."""
+    # Columns, not BookingDraft objects: each draft carries the customer's photos.
+    rows = (
+        db.session.query(
+            BookingDraft.id,
+            BookingDraft.email,
+            BookingDraft.scheduled_start,
+            func.sum(BookingDraftSessionOption.duration_minutes),
+            func.max(SessionOption.duration_minutes),
+        )
+        .outerjoin(BookingDraftSessionOption, BookingDraftSessionOption.booking_draft_id == BookingDraft.id)
+        .outerjoin(SessionOption, SessionOption.id == BookingDraft.session_option_id)
+        .filter(
+            BookingDraft.fulfilled_appointment_id.is_(None),
+            BookingDraft.expires_at > datetime.utcnow(),
+            BookingDraft.scheduled_start < day_end,
+            BookingDraft.scheduled_start >= day_start - timedelta(hours=12),
+        )
+        .group_by(BookingDraft.id, BookingDraft.email, BookingDraft.scheduled_start)
+        .all()
+    )
+    own_ids = set(_held_draft_ids())
+    holds = []
+    for draft_id, email, start, items_minutes, option_minutes in rows:
+        minutes = int(items_minutes or option_minutes or 0)
+        if draft_id in own_ids or not minutes:
+            continue
+        end = start + timedelta(minutes=minutes + BOOKING_TURNAROUND_MINUTES)
+        if end > day_start:
+            holds.append(((email or "").lower(), start, end))
+    return holds
+
+
+def _hold_on_slot(start: datetime, duration_minutes: int, *, email: str | None = None) -> bool:
+    """True when a customer (or the one with this email) is paying for this time."""
+    end = start + timedelta(minutes=duration_minutes)
+    return any(
+        start < hold_end and end > hold_start
+        for hold_email, hold_start, hold_end in _active_checkout_holds(start, end)
+        if email is None or hold_email == email
+    )
+
+
+def _admin_slot_unavailable_message(start: datetime, duration_minutes: int) -> str:
+    if _hold_on_slot(start, duration_minutes):
+        return (
+            "A customer is paying for this time right now. Most payments finish within 35 minutes; "
+            "bank payments can take days."
+        )
+    return "Selected time slot is unavailable."
+
+
+def _paid_booking_conflicts(
+    start: datetime | None, duration_minutes: int | None, *, ignore_appointment_id: int | None = None
+) -> bool:
+    """True when a confirmed appointment or a studio block already covers this time."""
+    if not start or not duration_minutes:
+        return False
+    end = start + timedelta(minutes=duration_minutes)
+    # No turnaround buffer: a booking right after another one is tight, not a conflict.
+    return _slot_overlaps(
+        start,
+        end,
+        collect_blocked_intervals(start, end, ignore_appointment_id=ignore_appointment_id, turnaround_minutes=0),
+    )
+
+
+def collect_blocked_intervals(
+    day_start: datetime,
+    day_end: datetime,
+    *,
+    ignore_appointment_id: int | None = None,
+    turnaround_minutes: int = BOOKING_TURNAROUND_MINUTES,
+):
     intervals = []
 
     appointment_query = TattooAppointment.query.with_entities(
@@ -2118,7 +2374,7 @@ def collect_blocked_intervals(day_start: datetime, day_end: datetime, *, ignore_
             continue
         # Keep a short turnaround buffer so the next booking does not start
         # immediately at the previous appointment's end.
-        end = start + timedelta(minutes=duration_minutes + BOOKING_TURNAROUND_MINUTES)
+        end = start + timedelta(minutes=duration_minutes + turnaround_minutes)
         if end <= day_start or start >= day_end:
             continue
         intervals.append((start, end))
@@ -2176,6 +2432,7 @@ def build_available_slots(
     slot_duration = timedelta(minutes=requested_duration_minutes)
 
     blocked_intervals = collect_blocked_intervals(day_start, day_end, ignore_appointment_id=ignore_appointment_id)
+    blocked_intervals += [(start, end) for _, start, end in _active_checkout_holds(day_start, day_end)]
     now = _nyc_now_naive()
 
     slots = []
@@ -2224,7 +2481,9 @@ def _parse_pagination(default_per_page: int = 24):
 def list_gallery():
     category_id = request.args.get("category_id", type=int)
     category_name = request.args.get("category", type=str)
-    include_unpublished = parse_bool(request.args.get("include_unpublished"), default=False)
+    include_unpublished = (
+        parse_bool(request.args.get("include_unpublished"), default=False) and get_current_admin() is not None
+    )
 
     base_query = GalleryItem.query
 
@@ -2831,6 +3090,7 @@ def serve_uploaded_file(filename):
         return jsonify({"error": "File not found."}), 404
 
     access = _resolve_upload_access_control(safe_name)
+    with_headers = _with_cache_headers if access and access.get("public") else _with_private_headers
     if access:
         role = session.get("role")
         requester_id = session.get("user_id")
@@ -2849,7 +3109,7 @@ def serve_uploaded_file(filename):
 
     stored = StoredUpload.query.filter_by(filename=safe_name).one_or_none()
     if stored:
-        return _with_cache_headers(
+        return with_headers(
             send_file(
                 BytesIO(stored.data),
                 mimetype=stored.content_type or "application/octet-stream",
@@ -2880,7 +3140,7 @@ def serve_uploaded_file(filename):
     except OSError:
         current_app.logger.warning("Unable to read upload %s for persistence.", safe_name)
 
-    return _with_cache_headers(send_from_directory(str(upload_dir), safe_name, as_attachment=False))
+    return with_headers(send_from_directory(str(upload_dir), safe_name, as_attachment=False))
 
 
 @api_bp.route("/api/admin/uploads/<path:filename>/download", methods=["GET"])
@@ -3002,40 +3262,28 @@ def payment_health():
         "client_base_url_configured": bool((current_app.config.get("CLIENT_BASE_URL") or "").strip()),
     }
 
-    try:
-        alembic_version = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        diagnostics["alembic_version"] = alembic_version
-    except Exception as exc:
-        diagnostics["alembic_version"] = None
-        diagnostics["alembic_error"] = str(getattr(exc, "orig", exc))
+    def _probe(name, statement):
+        """Run a read; log failures, because driver messages name the host and IP."""
+        try:
+            return True, db.session.execute(statement).scalar()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception("Payment health check failed: %s", name)
+            return False, None
 
-    try:
-        db.session.execute(select(BookingDraft.id).limit(1)).scalar()
-        diagnostics["booking_drafts_accessible"] = True
-    except Exception as exc:
-        diagnostics["booking_drafts_accessible"] = False
-        diagnostics["booking_drafts_error"] = str(getattr(exc, "orig", exc))
-
-    try:
-        db.session.execute(select(BookingDraftSessionOption.id).limit(1)).scalar()
-        diagnostics["booking_draft_session_options_accessible"] = True
-    except Exception as exc:
-        diagnostics["booking_draft_session_options_accessible"] = False
-        diagnostics["booking_draft_session_options_error"] = str(getattr(exc, "orig", exc))
-
-    try:
-        db.session.execute(select(AppointmentSessionOption.id).limit(1)).scalar()
-        diagnostics["appointment_session_options_accessible"] = True
-    except Exception as exc:
-        diagnostics["appointment_session_options_accessible"] = False
-        diagnostics["appointment_session_options_error"] = str(getattr(exc, "orig", exc))
-
-    try:
-        db.session.execute(select(SessionOption.id).limit(1)).scalar()
-        diagnostics["session_options_accessible"] = True
-    except Exception as exc:
-        diagnostics["session_options_accessible"] = False
-        diagnostics["session_options_error"] = str(getattr(exc, "orig", exc))
+    # One round of errors is enough when the database itself is unreachable.
+    reachable, _ = _probe("database", text("SELECT 1"))
+    diagnostics["database_reachable"] = reachable
+    diagnostics["alembic_version"] = (
+        _probe("alembic_version", text("SELECT version_num FROM alembic_version"))[1] if reachable else None
+    )
+    for name, column in (
+        ("booking_drafts", BookingDraft.id),
+        ("booking_draft_session_options", BookingDraftSessionOption.id),
+        ("appointment_session_options", AppointmentSessionOption.id),
+        ("session_options", SessionOption.id),
+    ):
+        diagnostics[f"{name}_accessible"] = reachable and _probe(name, select(column).limit(1))[0]
 
     status_code = 200 if (
         diagnostics["stripe_secret_configured"]
@@ -4368,6 +4616,7 @@ def admin_create_appointment():
             return jsonify({"error": "Duration must use whole-hour increments."}), 400
 
     if scheduled_start and duration_minutes:
+        _lock_booking_day(scheduled_start.date())
         available_slots, _window = build_available_slots(
             scheduled_start.date(),
             duration_minutes,
@@ -4378,7 +4627,7 @@ def admin_create_appointment():
             abs(int((slot["start"] - scheduled_start).total_seconds())) < 60 for slot in available_slots
         )
         if not slot_available:
-            return jsonify({"error": "Selected time slot is unavailable."}), 409
+            return jsonify({"error": _admin_slot_unavailable_message(scheduled_start, duration_minutes)}), 409
 
     if not client_account:
         if not guest_name and not contact_name:
@@ -4518,7 +4767,10 @@ def create_appointment():
         inspiration_urls = [url for url in inspiration_urls if isinstance(url, str) and url.strip()]
 
     if client_account_id:
-        client_account = ClientAccount.query.get(client_account_id)
+        # Only the signed-in customer may book as an existing account.
+        current_user = get_current_user() if session.get("role") == "user" else None
+        is_own_account = current_user is not None and str(current_user.id) == str(client_account_id)
+        client_account = current_user if is_own_account else None
         if not client_account:
             errors.append({"field": "client_account_id", "message": "Client account not found."})
     else:
@@ -4577,11 +4829,10 @@ def create_appointment():
     if not client_account:
         existing_client = ClientAccount.query.filter(func.lower(ClientAccount.email) == email).first()
         if existing_client:
+            # Never set a password here: this request does not prove the caller owns
+            # the email. Guests claim their account through the activation email.
             client_account = existing_client
-            if create_account and password:
-                client_account.set_password(password)
-                client_account.is_guest = False
-                client_account.role = client_account.role or "user"
+            create_account = False
             if first_name and not client_account.first_name:
                 client_account.first_name = first_name
             if last_name and not client_account.last_name:
@@ -4627,6 +4878,9 @@ def create_appointment():
     duration_minutes = suggested_duration
 
     if scheduled_start and duration_minutes and not errors:
+        # Client row first, then the day: the order a paid booking uses, so they cannot deadlock.
+        db.session.flush()
+        _lock_booking_day(scheduled_start.date())
         available_slots, _window = build_available_slots(
             scheduled_start.date(),
             duration_minutes,
@@ -4772,6 +5026,13 @@ def create_appointment():
 
 
 @api_bp.route("/api/payments/stripe/initiate", methods=["POST"])
+@limiter.limit("120 per hour", error_message=BOOKING_RATE_LIMIT_MESSAGE)
+# Each success holds a slot for up to 35 minutes, so those are limited more tightly.
+@limiter.limit(
+    "20 per hour",
+    error_message=BOOKING_RATE_LIMIT_MESSAGE,
+    deduct_when=lambda response: response.status_code == 200,
+)
 def initiate_stripe_booking():
     """Validate booking data, store a BookingDraft, and create a Stripe embedded
     checkout session.  The appointment is NOT created here — it is created only
@@ -4836,19 +5097,61 @@ def initiate_stripe_booking():
     ]
     all_options = session_options + addon_options
     duration_minutes = _session_options_total_duration(all_options)
-    available_slots, _ = build_available_slots(
-        scheduled_start.date(),
-        duration_minutes,
-        minimum_duration_minutes=duration_minutes,
-        hours_map=booking_hours_map,
-        allow_shorter_than_weekday_minimum=True,
-    )
-    slot_available = any(
-        abs(int((slot["start"] - scheduled_start).total_seconds())) < 60
-        for slot in available_slots
-    )
-    if not slot_available:
+
+    def slot_problem():
+        available_slots, _ = build_available_slots(
+            scheduled_start.date(),
+            duration_minutes,
+            minimum_duration_minutes=duration_minutes,
+            hours_map=booking_hours_map,
+            allow_shorter_than_weekday_minimum=True,
+        )
+        if any(abs(int((slot["start"] - scheduled_start).total_seconds())) < 60 for slot in available_slots):
+            return None
+        if _hold_on_slot(scheduled_start, duration_minutes, email=email):
+            # Same customer, another tab or device. A second checkout would let both be paid.
+            return jsonify({
+                "error": "You already have a checkout open for this time. Finish it in the other tab or device, "
+                "or try again in 35 minutes.",
+                "code": "checkout_open",
+            }), 409
         return jsonify({"errors": [{"field": "scheduled_start", "message": "The selected time is no longer available. Please choose another slot."}]}), 400
+
+    # Checked before closing anything: a taken time must not cost them a checkout that still works.
+    same_customer_ids = _same_customer_draft_ids(scheduled_start, email, phone, first_name, last_name)
+    if not same_customer_ids:
+        problem = slot_problem()
+        if problem:
+            return problem
+
+    own_ids = _held_draft_ids()
+    try:
+        paid_session_id = _release_checkouts(own_ids)
+        if not paid_session_id:
+            session.pop(HELD_DRAFTS_SESSION_KEY, None)
+            if _release_checkouts([draft_id for draft_id in same_customer_ids if draft_id not in own_ids]):
+                # No session id here: it opens the booking, and contact details do not prove who is asking.
+                return jsonify({
+                    "error": "This booking is already paid. Check your email for the confirmation, or contact us.",
+                    "code": "already_paid",
+                }), 409
+    except (stripe.error.StripeError, StripePaymentError):
+        db.session.rollback()
+        current_app.logger.exception("Unable to close this customer's previous checkout.")
+        return jsonify({"error": CHECKOUT_UNAVAILABLE_MESSAGE}), 503
+    if paid_session_id:
+        # The confirmation page finishes booking the payment already made.
+        return jsonify({
+            "error": "You already paid for this booking. We are opening your confirmation.",
+            "code": "already_paid",
+            "session_id": paid_session_id,
+        }), 409
+
+    # Held until the draft is saved, so two customers cannot both reserve the slot.
+    _lock_booking_day(scheduled_start.date())
+    problem = slot_problem()
+    if problem:
+        return problem
 
     booking_fee_percent = load_booking_fee_percent()
     # Charge from the snapshots so add-on discounts are reflected in the total.
@@ -4904,12 +5207,12 @@ def initiate_stripe_booking():
         amount_cents=charge_amount,
         currency=_payment_currency(),
         payment_note=payment_note,
-        expires_at=datetime.utcnow() + timedelta(hours=2),
+        expires_at=datetime.utcnow() + CHECKOUT_HOLD_TTL,
     )
     draft.session_option_items = [BookingDraftSessionOption(**snapshot) for snapshot in item_snapshots]
     db.session.add(draft)
     try:
-        db.session.flush()
+        db.session.commit()
     except SQLAlchemyError as exc:
         db.session.rollback()
         current_app.logger.exception(
@@ -4920,16 +5223,16 @@ def initiate_stripe_booking():
         )
         return jsonify({"error": "Unable to start booking right now. Please try again soon."}), 503
 
+    # The hold is saved and the day lock released before the (slow) call to Stripe.
+    draft_id = draft.id
     try:
         checkout = _create_stripe_checkout_for_draft(draft, email)
-    except stripe.error.StripeError as exc:
-        db.session.rollback()
-        current_app.logger.warning("Stripe checkout creation failed: %s", exc)
-        return jsonify({"error": str(exc)}), 503
     except Exception:
+        current_app.logger.exception("Unable to create a Stripe checkout for booking draft %s.", draft_id)
         db.session.rollback()
-        current_app.logger.exception("Unexpected error while creating Stripe checkout session.")
-        return jsonify({"error": "Unable to start checkout right now. Please try again soon."}), 503
+        db.session.delete(draft)
+        db.session.commit()
+        return jsonify({"error": CHECKOUT_UNAVAILABLE_MESSAGE}), 503
 
     draft.stripe_session_id = checkout.get("id")
 
@@ -4940,13 +5243,14 @@ def initiate_stripe_booking():
         current_app.logger.exception(
             "Unable to save Stripe checkout session %s for booking draft %s. "
             "SQLAlchemy error=%s, original error=%s",
-            draft.stripe_session_id,
-            draft.id,
+            checkout.get("id"),
+            draft_id,
             exc,
             getattr(exc, "orig", exc),
         )
         return jsonify({"error": "Unable to initiate booking. Please try again."}), 500
 
+    _remember_held_draft(draft_id)
     return jsonify({"checkout_client_secret": checkout.get("client_secret")}), 200
 
 
@@ -4965,8 +5269,11 @@ def verify_stripe_checkout_session():
 
     try:
         stripe_session = _stripe_client().checkout.Session.retrieve(checkout_session_id)
-    except stripe.error.StripeError as exc:
-        return jsonify({"error": str(exc)}), 400
+    except stripe.error.InvalidRequestError:
+        return jsonify({"error": "Booking session not found."}), 400
+    except stripe.error.StripeError:
+        current_app.logger.exception("Unable to load Stripe checkout session %s.", checkout_session_id)
+        return jsonify({"error": "Unable to confirm the payment right now. Please try again in a moment."}), 503
 
     booking_draft_id = (stripe_session.get("metadata") or {}).get("booking_draft_id")
     if not booking_draft_id:
@@ -4985,11 +5292,16 @@ def verify_stripe_checkout_session():
         checkout_status = (stripe_session.get("status") or "").lower()
         if checkout_status == "expired":
             return jsonify({"error": "Payment session expired. Please start a new booking.", "payment_status": "expired"}), 400
+        _hold_slot_for_delayed_payment(draft, stripe_session)
         return jsonify({"payment_status": "processing", "message": "Payment is still processing."}), 202
 
     try:
         appointment, payment, should_notify = _fulfill_booking_draft(draft, stripe_session)
         db.session.commit()
+    except (IntegrityError, OperationalError):
+        # Another request saved first, or the database dropped out. A retry settles both.
+        db.session.rollback()
+        return jsonify({"error": "Unable to confirm the payment right now. Please try again in a moment."}), 503
     except SQLAlchemyError:
         db.session.rollback()
         return jsonify({"error": "Unable to confirm booking. Please contact us."}), 500
@@ -5024,8 +5336,10 @@ def stripe_webhook():
         if webhook_secret:
             event = stripe.Webhook.construct_event(payload, signature, webhook_secret)
         else:
-            current_app.logger.warning("STRIPE_WEBHOOK_SECRET is not configured; skipping signature check.")
-            event = json.loads(payload.decode("utf-8") or "{}")
+            # An unsigned event could be forged to create a "paid" booking for free.
+            # Stripe keeps retrying a 503, so nothing is lost once the secret is set.
+            current_app.logger.error("STRIPE_WEBHOOK_SECRET is not configured; refusing Stripe webhook.")
+            return jsonify({"error": "Webhook is not configured."}), 503
     except ValueError:
         return jsonify({"error": "Invalid Stripe webhook payload."}), 400
     except stripe.error.SignatureVerificationError:
@@ -5034,7 +5348,11 @@ def stripe_webhook():
     event_type = event.get("type") or ""
     event_object = ((event.get("data") or {}).get("object")) or {}
 
-    if event_type not in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
+    if event_type not in {
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+        "checkout.session.async_payment_failed",
+    }:
         return jsonify({"received": True}), 200
 
     checkout_session_id = (event_object.get("id") or "").strip()
@@ -5057,6 +5375,7 @@ def stripe_webhook():
         return jsonify({"received": True}), 200
 
     if not _stripe_checkout_payment_is_complete(event_object):
+        _hold_slot_for_delayed_payment(draft, event_object)
         return jsonify({"received": True, "status": "processing"}), 200
 
     try:
@@ -5300,6 +5619,7 @@ def admin_update_appointment(appointment_id):
     )
 
     if schedule_changed and slot_start and slot_duration:
+        _lock_booking_day(slot_start.date())
         available_slots, _window = build_available_slots(
             slot_start.date(),
             slot_duration,
@@ -5309,7 +5629,7 @@ def admin_update_appointment(appointment_id):
         )
         slot_available = any(abs(int((slot["start"] - slot_start).total_seconds())) < 60 for slot in available_slots)
         if not slot_available:
-            return jsonify({"error": "Selected time slot is unavailable."}), 409
+            return jsonify({"error": _admin_slot_unavailable_message(slot_start, slot_duration)}), 409
 
     appointment.scheduled_start = new_start
     appointment.duration_minutes = new_duration

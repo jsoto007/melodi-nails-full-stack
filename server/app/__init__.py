@@ -2,10 +2,14 @@ import os
 from pathlib import Path
 
 import click
-from flask import Flask, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_migrate import Migrate
 from dotenv import load_dotenv
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+from werkzeug.exceptions import InternalServerError
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .config import configure_app, db
 from .extensions import limiter
@@ -15,6 +19,55 @@ migrate = Migrate()
 
 # Absolute so `flask db upgrade` and the automatic schema sync work from any cwd.
 MIGRATIONS_DIR = str(Path(__file__).resolve().parent.parent / "migrations")
+
+
+# Render puts Cloudflare and its own router in front of the app, so the customer's
+# address is the second-to-last X-Forwarded-For entry.
+RENDER_PROXY_HOPS = 2
+
+
+def _trust_proxy_headers(app: Flask) -> None:
+    """Read the real client IP and scheme from the hosting proxy's headers.
+
+    Without this every visitor shares the proxy's address (and its rate limits),
+    and URLs built from the request are http://. Off by default outside Render,
+    where nothing strips forged X-Forwarded-* headers.
+    """
+    default_hops = RENDER_PROXY_HOPS if os.getenv("RENDER") else 0
+    raw = (os.getenv("TRUSTED_PROXY_HOPS") or "").strip()
+    try:
+        hops = int(raw) if raw else default_hops
+    except ValueError:
+        app.logger.warning("Invalid TRUSTED_PROXY_HOPS=%r; using %s.", raw, default_hops)
+        hops = default_hops
+    if hops > 0:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=1, x_host=0)
+
+
+def _register_failure_handlers(app: Flask) -> None:
+    """Answer /api failures with JSON the client can show, never an HTML error page."""
+
+    def _database_unavailable(error):
+        app.logger.error("Database unavailable while serving %s: %s", request.path, error)
+        db.session.rollback()
+        response = jsonify(
+            {
+                "error": "Our booking system is temporarily unavailable. Please try again in a few minutes.",
+                "code": "service_unavailable",
+            }
+        )
+        response.status_code = 503
+        response.headers["Retry-After"] = "60"
+        return response
+
+    for exception in (OperationalError, InterfaceError, PoolTimeoutError):
+        app.register_error_handler(exception, _database_unavailable)
+
+    @app.errorhandler(InternalServerError)
+    def _internal_error(error):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Something went wrong. Please try again.", "code": "internal_error"}), 500
+        return error
 
 
 def create_app():
@@ -37,6 +90,8 @@ def create_app():
         )
 
     configure_app(app)
+    _trust_proxy_headers(app)
+    _register_failure_handlers(app)
     app.config.setdefault("RATELIMIT_STORAGE_URI", os.getenv("RATELIMIT_STORAGE_URI", "memory://"))
     limiter.init_app(app)
     migrate.init_app(app, db, directory=MIGRATIONS_DIR)
@@ -65,6 +120,14 @@ def create_app():
     register_schema_sync(app, MIGRATIONS_DIR)
 
     app.register_blueprint(api_bp)
+
+    @app.after_request
+    def _cache_hashed_assets(response):
+        # Vite puts a content hash in every /assets/ filename: a new build means a
+        # new URL, so these can be cached forever. index.html must stay uncached.
+        if request.path.startswith("/assets/") and response.status_code in {200, 304}:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
     def _serve_client_asset(path: str):
         static_dir = app.static_folder

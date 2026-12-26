@@ -8,6 +8,7 @@ import { apiDelete, apiPatch, apiPost, apiUpload, resolveApiUrl } from '../../li
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { useClientPortal } from '../../contexts/ClientPortalContext.jsx';
 import { useLanguage } from '../../contexts/LanguageContext.jsx';
+import { parseUtcDate } from '../../lib/studioTime.js';
 import {
   getClientSideUploadError,
   getUploadErrorMessage,
@@ -474,9 +475,9 @@ export default function ClientProfilePage() {
 
   const profileName = [profile?.first_name, profile?.last_name].filter(Boolean).join(' ') || profile?.email || t('portal.profile.fallbackName');
   const initials = `${profile?.first_name?.[0] ?? ''}${profile?.last_name?.[0] ?? ''}`.trim().toUpperCase() || 'YO';
-  const memberSince = formatDate(profile?.created_at);
-  const lastLogin = formatDate(profile?.last_login_at);
-  const lastPasswordChange = formatDate(profile?.last_password_change_at);
+  const memberSince = formatDate(parseUtcDate(profile?.created_at));
+  const lastLogin = formatDate(parseUtcDate(profile?.last_login_at));
+  const lastPasswordChange = formatDate(parseUtcDate(profile?.last_password_change_at));
   const emailVerified = !!profile?.email_verified;
 
   const focusInspirationUpload = () => {
@@ -793,7 +794,7 @@ export default function ClientProfilePage() {
                 </div>
                 <p className="text-sm text-gray-500">{document.notes}</p>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[0.65rem] uppercase tracking-[0.35em] text-gray-500">
-                  <span>{formatDate(document.created_at)}</span>
+                  <span>{formatDate(parseUtcDate(document.created_at))}</span>
                   <Button
                     as="a"
                     variant="ghost"
@@ -971,7 +972,7 @@ export default function ClientProfilePage() {
                 </div>
                 <p className="mt-1 text-xs text-gray-500">{document.notes}</p>
                 <div className="mt-3 flex items-center justify-between text-[0.6rem] uppercase tracking-[0.3em] text-gray-500">
-                  <span>{formatDate(document.created_at)}</span>
+                  <span>{formatDate(parseUtcDate(document.created_at))}</span>
                   <a href={resolveApiUrl(document.file_url)} target="_blank" rel="noreferrer" className="font-semibold text-gray-900 underline">
                     {t('portal.profile.documents.viewFile')}
                   </a>

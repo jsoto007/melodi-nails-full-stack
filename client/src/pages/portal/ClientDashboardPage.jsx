@@ -11,6 +11,7 @@ import { getLocalizedServiceName, useClientPortal } from '../../contexts/ClientP
 import { useLanguage } from '../../contexts/LanguageContext.jsx';
 import { getAppointmentTypeLabel } from '../../lib/appointments.js';
 import { formatStatusLabel, getStatusBadgeClasses } from '../../lib/statusStyles.js';
+import { parseUtcDate } from '../../lib/studioTime.js';
 
 const PAST_STATUSES = new Set(['cancelled', 'cancelled_by_client', 'declined', 'completed', 'no_show']);
 const SHORT_DATE = { month: 'short', day: 'numeric' };
@@ -288,7 +289,7 @@ export default function ClientDashboardPage() {
                 <article key={notification.id} className="rounded-2xl border border-gray-200 bg-white/80 p-3 text-sm text-gray-700">
                   <p className="font-semibold text-gray-900">{notification.title}</p>
                   <p className="text-xs uppercase tracking-[0.3em] text-gray-500">
-                    {formatDate(notification.created_at, SHORT_DATE)}
+                    {formatDate(parseUtcDate(notification.created_at), SHORT_DATE)}
                   </p>
                   <p className="mt-1 text-[0.75rem] text-gray-600">{notification.body}</p>
                 </article>
@@ -351,7 +352,7 @@ export default function ClientDashboardPage() {
                   className="h-full w-full object-cover"
                 />
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-gray-900/80 to-transparent p-2 text-[0.6rem] uppercase tracking-[0.3em] text-white">
-                  {formatDate(upload.created_at, SHORT_DATE)}
+                  {formatDate(parseUtcDate(upload.created_at), SHORT_DATE)}
                 </div>
               </button>
             ))}

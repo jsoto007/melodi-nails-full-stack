@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import LanguageToggle from './LanguageToggle.jsx';
 import { useLanguage } from '../contexts/LanguageContext.jsx';
-import melodiLogo from '../assets/melodi/LogoWithBg.png';
+import melodiLogo from '../assets/melodi/web/LogoWithBg.webp';
 
 const year = new Date().getFullYear();
 

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useT } from '../contexts/LanguageContext.jsx';
 
 function formatCurrency(amountCents, currency = 'USD') {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((amountCents || 0) / 100);
 }
 
 function formatDuration(minutes) {
-  if (!minutes) return 'TBD';
+  if (!minutes) return '—';
   const hours = Math.floor(minutes / 60);
   const remainder = minutes % 60;
   const parts = [];
@@ -55,8 +56,8 @@ export default function ServiceAccordionPicker({
   onRemove,
   currency = 'USD',
   discountPercent = 0,
-  emptyMessage = 'No services available right now.',
 }) {
+  const { t } = useT();
   const groups = useMemo(() => Array.from(groupByCategory(products).entries()), [products]);
   const selectedSet = useMemo(() => new Set(selectedIds.map((id) => String(id))), [selectedIds]);
   const [expanded, setExpanded] = useState(null);
@@ -69,7 +70,7 @@ export default function ServiceAccordionPicker({
   if (!groups.length) {
     return (
       <p className="rounded-xl border border-dashed border-[#d9cbbc] bg-white/60 px-4 py-6 text-center text-sm text-[#6f7863]">
-        {emptyMessage}
+        {t('booking.picker.empty')}
       </p>
     );
   }
@@ -91,11 +92,11 @@ export default function ServiceAccordionPicker({
               className={`flex w-full items-center gap-3 px-4 py-4 text-left transition ${isOpen ? 'bg-[#f6f2ec]' : 'hover:bg-[#faf7f2]'}`}
             >
               <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-[#2a3923]">{category}</span>
+                <span className="block text-sm font-semibold text-[#2a3923]">{items[0].category_label || category}</span>
                 <span className="block truncate text-xs text-[#6f7863]">
                   {chosen
                     ? `${chosen.name} · ${formatCurrency(discountedPriceCents(chosen.price_cents, discountPercent), currency)}`
-                    : `${items.length} ${items.length === 1 ? 'servicio' : 'servicios'} · desde ${formatCurrency(fromCents, currency)}`}
+                    : t('booking.picker.countFrom', { count: items.length, price: formatCurrency(fromCents, currency) })}
                 </span>
               </span>
               {chosen ? (
@@ -133,7 +134,7 @@ export default function ServiceAccordionPicker({
                         {product.tagline ? (
                           <p className="mb-0.5 text-[10px] font-semibold uppercase tracking-[0.28em] text-[#8a7355]">{product.tagline}</p>
                         ) : null}
-                        <p className="text-sm font-semibold text-slate-900">{product.name || `Servicio ${product.id}`}</p>
+                        <p className="text-sm font-semibold text-slate-900">{product.name || t('booking.picker.fallbackName', { id: product.id })}</p>
                         {product.description ? (
                           <p className="mt-1 text-xs leading-relaxed text-[#6f7863]">{product.description}</p>
                         ) : null}
@@ -151,7 +152,7 @@ export default function ServiceAccordionPicker({
                       </button>
                       <button
                         type="button"
-                        aria-label={selected ? `Quitar ${product.name}` : `Añadir ${product.name}`}
+                        aria-label={t(selected ? 'booking.picker.remove' : 'booking.picker.add', { name: product.name })}
                         onClick={() => (selected ? onRemove(product.id) : onSelect(product))}
                         className={`mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${
                           selected ? 'bg-[#2a3923] text-white' : 'border border-[#d9cbbc] text-[#2a3923] hover:border-[#2a3923]'
